@@ -1,10 +1,10 @@
 # OmniDesk AI
 
-Piattaforma SaaS multi-tenant per assistenti AI configurabili. Il primo MVP serve attività di barberia: risposte basate su informazioni approvate e prenotazioni confermate dal database. Sono presenti autenticazione, API identity e dashboard iniziale; le funzionalità di dominio non sono ancora implementate.
+Piattaforma SaaS multi-tenant per assistenti AI configurabili. Il primo MVP serve attività di barberia: risposte basate su informazioni approvate e, in una fase successiva, prenotazioni confermate dal database. Sono presenti autenticazione, API identity, dashboard, knowledge base pubblicabile e assistente informativo di sola lettura. Il booking non è ancora implementato.
 
 ## Stato e percorso
 
-Leggere [ROADMAP](docs/ROADMAP.md), [PROGRESS](docs/PROGRESS.md) e [HANDOFF](docs/HANDOFF.md). I task 2.1–2.6 completano la foundation della Fase 2; le funzioni AI e booking appartengono alle milestone successive.
+Leggere [ROADMAP](docs/ROADMAP.md), [PROGRESS](docs/PROGRESS.md) e [HANDOFF](docs/HANDOFF.md). I task 2.1–2.6 completano la foundation della Fase 2. La Fase 3 aggiunge l'AI Core informativo; il booking appartiene alla Fase 4.
 
 ## Sviluppo locale
 
@@ -39,9 +39,10 @@ npm run auth:spike
 npm run build
 npm run test:identity
 npm run test:dashboard
+npm run test:ai
 ```
 
-`db:test:migrations`, `auth:spike`, `test:identity` e `test:dashboard` creano database temporanei e li eliminano al termine. I test identity e dashboard avviano temporaneamente Next.js su una porta locale libera e richiedono una build aggiornata. Il test dashboard usa Chromium di Playwright: prima eseguire `npx playwright install chromium`. Le migrazioni usano solo `MIGRATION_DATABASE_URL`; l'app usa il ruolo limitato di `DATABASE_URL`. `db:down` esegue il rollback dell'ultima migrazione nel database admin selezionato; usarlo solo sull'ambiente desiderato. `docker compose down` arresta PostgreSQL e conserva il volume dati. `.env` non va committato.
+`db:test:migrations`, `auth:spike`, `test:identity`, `test:dashboard` e `test:ai` creano database temporanei e li eliminano al termine. I test identity, dashboard e AI avviano temporaneamente Next.js su una porta locale libera e richiedono una build aggiornata. `test:ai` usa un provider simulato, senza chiamate esterne. Il test dashboard usa Chromium di Playwright: prima eseguire `npx playwright install chromium`. Le migrazioni usano solo `MIGRATION_DATABASE_URL`; l'app usa il ruolo limitato di `DATABASE_URL`. `db:down` esegue il rollback dell'ultima migrazione nel database admin selezionato; usarlo solo sull'ambiente desiderato. `docker compose down` arresta PostgreSQL e conserva il volume dati. `.env` e `.env.local` non vanno committati.
 
 ## API identity (foundation)
 
@@ -49,9 +50,15 @@ Better Auth espone `/api/auth/*`. Le API `/api/v1/organizations` permettono a un
 
 ## Dashboard iniziale
 
-`/sign-in` offre accesso e creazione account; `/dashboard` richiede una sessione. Il selettore organizzazione usa `?org=` solo per la scelta: il server verifica la membership nel database prima di mostrare ruolo, fuso orario e numero dei membri. Chi non ha organizzazioni può crearne una. Sono presenti stati di caricamento, errore e organizzazione non disponibile. I moduli prenotazioni e assistente sono indicati come in preparazione, senza metriche fittizie. `npm run test:dashboard` verifica i flussi in browser con database isolato, due tenant, layout mobile e controlli axe di accessibilità base.
+`/sign-in` offre accesso e creazione account; `/dashboard` richiede una sessione. Il selettore organizzazione usa `?org=` solo per la scelta: il server verifica la membership nel database prima di mostrare ruolo, fuso orario e numero dei membri. Chi non ha organizzazioni può crearne una. `/dashboard/knowledge?org=...` permette a owner e admin di creare bozze e pubblicare o ritirare fonti; i member vedono solo le fonti pubblicate. `/dashboard/ai?org=...` risponde usando solo fonti pubblicate pertinenti e mostra i riferimenti. Il modulo prenotazioni è ancora in preparazione. `npm run test:dashboard` verifica i flussi iniziali in browser con database isolato, due tenant, layout mobile e controlli axe di accessibilità base.
 
-Questa foundation non include ancora inviti, verifica email, una policy applicativa di rate limit o RLS. Better Auth può limitare i tentativi ravvicinati con una risposta `429`; la pagina di accesso la segnala. Il runtime ha grant SQL limitati alle tabelle necessarie, ma il controllo tenant resta nell'applicazione. Non è pronta per essere esposta pubblicamente.
+## AI Core informativo
+
+Configurare `OPENAI_API_KEY` in `.env.local` per la chat; opzionalmente `OPENAI_MODEL` (default `gpt-6-luna`). La chiave resta sul server. `POST /api/v1/ai/chat` usa `x-organization-id` come selettore e verifica sessione e membership. La prima chiamata Responses richiede il solo tool `lookup_business_info`; il backend cerca al massimo tre fonti pubblicate del tenant e una seconda chiamata formula la risposta. Entrambe usano `store: false`. La quota è 25 richieste al giorno per organizzazione; l'audit registra stato, modello, conteggi e token, senza domanda o testo della risposta. Se non trova fonti pertinenti, restituisce un fallback deterministico. La ricerca è lessicale, non semantica: può mancare fonti espresse con sinonimi. Le fonti sono testo amministrato dall'organizzazione, non verifica esterna dei fatti.
+
+La prova reale, separata dalla CI, richiede la chiave e una build aggiornata: `node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/test-ai-live.mjs`. Crea e rimuove un database isolato e invia una domanda al provider; comporta consumo API. Nessuna chiave è necessaria per `npm run test:ai` o per la CI.
+
+Questa versione non include ancora inviti, verifica email, un rate limit per IP/utente o RLS. Better Auth può limitare i tentativi ravvicinati con una risposta `429`; la pagina di accesso la segnala. Il runtime ha grant SQL limitati alle tabelle necessarie, ma il controllo tenant resta nell'applicazione. Non è pronta per essere esposta pubblicamente.
 
 ## CI
 

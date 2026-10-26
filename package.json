@@ -15,7 +15,8 @@
     "db:test:migrations": "node --env-file-if-exists=.env scripts/test-migrations.mjs",
     "auth:spike": "node --env-file-if-exists=.env scripts/auth-spike.mjs",
     "test:identity": "node --env-file-if-exists=.env scripts/test-identity-api.mjs",
-    "test:dashboard": "node --env-file-if-exists=.env scripts/test-dashboard-e2e.mjs"
+    "test:dashboard": "node --env-file-if-exists=.env scripts/test-dashboard-e2e.mjs",
+    "test:ai": "node --env-file-if-exists=.env scripts/test-ai-core.mjs"
   },
   "dependencies": {
     "better-auth": "^1.7.13",
