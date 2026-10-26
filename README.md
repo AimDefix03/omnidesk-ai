@@ -4,7 +4,7 @@ Piattaforma SaaS multi-tenant per assistenti AI configurabili. Il primo MVP serv
 
 ## Stato e percorso
 
-Leggere [ROADMAP](docs/ROADMAP.md), [PROGRESS](docs/PROGRESS.md) e [HANDOFF](docs/HANDOFF.md). I task 2.1–2.5 della Fase 2 sono completati; il task 2.6 riguarda la CI.
+Leggere [ROADMAP](docs/ROADMAP.md), [PROGRESS](docs/PROGRESS.md) e [HANDOFF](docs/HANDOFF.md). I task 2.1–2.6 completano la foundation della Fase 2; le funzioni AI e booking appartengono alle milestone successive.
 
 ## Sviluppo locale
 
@@ -52,6 +52,10 @@ Better Auth espone `/api/auth/*`. Le API `/api/v1/organizations` permettono a un
 `/sign-in` offre accesso e creazione account; `/dashboard` richiede una sessione. Il selettore organizzazione usa `?org=` solo per la scelta: il server verifica la membership nel database prima di mostrare ruolo, fuso orario e numero dei membri. Chi non ha organizzazioni può crearne una. Sono presenti stati di caricamento, errore e organizzazione non disponibile. I moduli prenotazioni e assistente sono indicati come in preparazione, senza metriche fittizie. `npm run test:dashboard` verifica i flussi in browser con database isolato, due tenant, layout mobile e controlli axe di accessibilità base.
 
 Questa foundation non include ancora inviti, verifica email, rate limit o RLS. Il runtime ha grant SQL limitati alle tabelle necessarie, ma il controllo tenant resta nell'applicazione. Non è pronta per essere esposta pubblicamente.
+
+## CI
+
+[GitHub Actions](.github/workflows/ci.yml) esegue su push e pull request verso `main`, oltre che su avvio manuale. Il job usa Node.js 24 e PostgreSQL 18.6 temporaneo; esegue typecheck, lint, unit test, migrazioni e policy del ruolo runtime, build, test identity con due tenant e test browser dashboard con Chromium/axe. Le credenziali nel workflow sono valori fittizi esclusivi del servizio CI e non danno accesso ad ambienti esterni. Il completamento locale dei comandi non prova che il workflow remoto sia passato: controllare lo stato del run su GitHub.
 
 ## Principi
 
