@@ -1,0 +1,104 @@
+import { randomBytes } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { readdir } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { Client } from "pg";
+
+const databaseUrl = process.env.MIGRATION_DATABASE_URL;
+const runtimeDatabaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl || !runtimeDatabaseUrl) {
+  throw new Error("MIGRATION_DATABASE_URL and DATABASE_URL are required for the isolated migration test");
+}
+
+const databaseName = `omnidesk_migration_test_${randomBytes(6).toString("hex")}`;
+const testUrl = new URL(databaseUrl);
+testUrl.pathname = `/${databaseName}`;
+const runtimeTestUrl = new URL(runtimeDatabaseUrl);
+runtimeTestUrl.pathname = `/${databaseName}`;
+const admin = new Client({ connectionString: databaseUrl });
+const testDb = new Client({ connectionString: testUrl.toString() });
+const runtimeDb = new Client({ connectionString: runtimeTestUrl.toString() });
+let adminConnected = false;
+const migrationCli = fileURLToPath(
+  new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url),
+);
+
+function migrate(direction, count) {
+  const result = spawnSync(
+    process.execPath,
+    [migrationCli, direction, ...(count ? [String(count)] : []), "-m", "db/migrations", "--migrations-schema", "public"],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      env: { ...process.env, DATABASE_URL: testUrl.toString() },
+      stdio: "inherit",
+    },
+  );
+  if (result.error || result.status !== 0) {
+    throw new Error(`migration ${direction} failed`);
+  }
+}
+
+try {
+  const migrationCount = (await readdir("db/migrations")).filter((name) => name.endsWith(".mjs")).length;
+  await admin.connect();
+  adminConnected = true;
+  await admin.query(`CREATE DATABASE "${databaseName}"`);
+  await testDb.connect();
+
+  migrate("up");
+  const afterUp = await testDb.query(
+    "SELECT to_regnamespace('app') IS NOT NULL AS schema_exists, to_regclass('app.organizations') IS NOT NULL AS organizations_exists, to_regclass('app.memberships') IS NOT NULL AS memberships_exists, to_regclass('public.user') IS NOT NULL AS auth_user_exists, (SELECT count(*)::int FROM public.pgmigrations) AS migration_count",
+  );
+  if (!afterUp.rows[0].schema_exists || !afterUp.rows[0].organizations_exists || !afterUp.rows[0].memberships_exists || !afterUp.rows[0].auth_user_exists || afterUp.rows[0].migration_count !== migrationCount) {
+    throw new Error("up migrations did not create the expected schema and history");
+  }
+
+  await runtimeDb.connect();
+  const grants = await runtimeDb.query(
+    `SELECT current_user AS role,
+            has_schema_privilege(current_user, 'app', 'USAGE') AS app_usage,
+            has_schema_privilege(current_user, 'app', 'CREATE') AS app_create,
+            has_table_privilege(current_user, 'app.organizations', 'SELECT') AS organization_select,
+            has_table_privilege(current_user, 'app.organizations', 'INSERT') AS organization_insert,
+            has_table_privilege(current_user, 'app.organizations', 'UPDATE') AS organization_update,
+            has_table_privilege(current_user, 'app.organizations', 'DELETE') AS organization_delete,
+            has_table_privilege(current_user, 'app.organizations', 'TRUNCATE') AS organization_truncate,
+            has_table_privilege(current_user, 'public.pgmigrations', 'SELECT') AS migration_history_read`,
+  );
+  const policy = grants.rows[0];
+  if (policy.role !== "omnidesk_app" || !policy.app_usage || policy.app_create || !policy.organization_select || !policy.organization_insert || !policy.organization_update || !policy.organization_delete || policy.organization_truncate || policy.migration_history_read) {
+    throw new Error("runtime database grants are not least-privilege");
+  }
+  const inserted = await runtimeDb.query(
+    "INSERT INTO app.organizations (name, time_zone) VALUES ('Grant test', 'Europe/Rome') RETURNING id",
+  );
+  const read = await runtimeDb.query("SELECT name FROM app.organizations WHERE id = $1", [inserted.rows[0].id]);
+  if (read.rows[0]?.name !== "Grant test") throw new Error("runtime role cannot read its permitted table");
+  await runtimeDb.query("DELETE FROM app.organizations WHERE id = $1", [inserted.rows[0].id]);
+  for (const sql of ["SELECT * FROM public.pgmigrations", "TRUNCATE app.organizations", "CREATE TABLE app.forbidden (id integer)"]) {
+    try {
+      await runtimeDb.query(sql);
+      throw new Error(`runtime role unexpectedly executed: ${sql}`);
+    } catch (error) {
+      if (error.code !== "42501") throw error;
+    }
+  }
+  await runtimeDb.end();
+
+  migrate("down", migrationCount);
+  const afterDown = await testDb.query(
+    "SELECT to_regnamespace('app') IS NOT NULL AS schema_exists, to_regclass('public.user') IS NOT NULL AS auth_user_exists, (SELECT count(*)::int FROM public.pgmigrations) AS migration_count",
+  );
+  if (afterDown.rows[0].schema_exists || afterDown.rows[0].auth_user_exists || afterDown.rows[0].migration_count !== 0) {
+    throw new Error("down migrations did not restore the expected schema state");
+  }
+
+  console.log("Isolated PostgreSQL migration up/down: passed");
+} finally {
+  await runtimeDb.end().catch(() => undefined);
+  await testDb.end().catch(() => undefined);
+  if (adminConnected) {
+    await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+  }
+  await admin.end().catch(() => undefined);
+}
