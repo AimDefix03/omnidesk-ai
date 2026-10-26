@@ -14,8 +14,8 @@ export default async function BookingPage({ searchParams }: { searchParams: Prom
   return <div className="workspace-tool-page">
     <header className="topbar"><Link className="topbar-brand" href={`/dashboard?org=${actor.organizationId}`}>OmniDesk AI</Link><div className="topbar-user"><span className="user-name">{userName}</span><SignOutButton /></div></header>
     <main className="dashboard-content">
-      <nav className="tool-nav" aria-label="Workspace"><Link href={`/dashboard?org=${actor.organizationId}`}>← Panoramica</Link><Link href={`/dashboard/ai?org=${actor.organizationId}`}>Assistente AI</Link></nav>
-      <div className="page-heading"><p className="eyebrow">{actor.organization.name} / Booking</p><h1>Servizi e orari</h1><p className="muted">Configura il catalogo nel fuso {actor.organization.timeZone}. Gli slot e le prenotazioni non sono ancora attivi.</p></div>
+      <nav className="tool-nav" aria-label="Workspace"><Link href={`/dashboard?org=${actor.organizationId}`}>← Panoramica</Link><Link href={`/dashboard/ai?org=${actor.organizationId}`}>Assistente AI</Link>{actor.role !== "member" && <Link href={`/dashboard/booking/appointments?org=${actor.organizationId}`}>Disponibilità e appuntamenti</Link>}</nav>
+      <div className="page-heading"><p className="eyebrow">{actor.organization.name} / Booking</p><h1>Servizi e orari</h1><p className="muted">Configura il catalogo nel fuso {actor.organization.timeZone}. Titolare e amministratori possono poi cercare slot e confermare appuntamenti dalla pagina dedicata.</p></div>
       <BookingCatalogActions organizationId={actor.organizationId} canEdit={actor.role === "owner" || actor.role === "admin"} catalog={catalog} />
     </main>
   </div>;

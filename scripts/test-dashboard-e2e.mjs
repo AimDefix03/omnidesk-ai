@@ -191,6 +191,25 @@ try {
   await page.getByText("Lunedì · 09:00–17:00").waitFor();
   await assertAccessible(page, "booking catalog configured mobile");
 
+  await page.getByRole("link", { name: "Disponibilità e appuntamenti" }).click();
+  await page.waitForURL(/\/dashboard\/booking\/appointments\?/);
+  let monday = "";
+  for (let offset = 7; offset < 15; offset += 1) {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Rome", weekday: "long", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(Date.now() + offset * 86_400_000)).map((part) => [part.type, part.value]));
+    if (parts.weekday === "Monday") { monday = `${parts.year}-${parts.month}-${parts.day}`; break; }
+  }
+  assert(monday, "Future Monday not found");
+  await page.locator('input[type="date"]').fill(monday);
+  await page.getByRole("button", { name: "Trova orari" }).click();
+  await page.locator(".slot-button").first().waitFor();
+  await page.locator(".slot-button").first().click();
+  await page.locator('input[name="customerName"]').fill("Cliente browser test");
+  await page.locator('input[name="customerContact"]').fill("browser@example.invalid");
+  await page.locator('input[name="confirmed"]').check();
+  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await page.getByRole("status").getByText("Appuntamento confermato nel database", { exact: false }).waitFor();
+  await assertAccessible(page, "booking appointment confirmed mobile");
+
   await page.goto(`${origin}/dashboard?org=${otherOrg.id}`);
   await page.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();
   assert(await page.getByRole("heading", { name: "Non troviamo questo workspace." }).isVisible(), "Cross-tenant dashboard was not denied");

@@ -38,7 +38,7 @@ export function BookingCatalogActions({ organizationId, canEdit, catalog }: { or
       });
       if (!response.ok) {
         const result = await response.json().catch(() => null);
-        throw new Error(result?.code === "hours_overlap" ? "L’orario si sovrappone a un intervallo già salvato." : result?.code === "assignment_unavailable" ? "Questo servizio è già assegnato o non è disponibile." : "Operazione non riuscita. Controlla i dati e riprova.");
+        throw new Error(result?.code === "hours_overlap" ? "L’orario si sovrappone a un intervallo già salvato." : result?.code === "hours_in_use" ? "Ci sono appuntamenti confermati in questo orario: non può essere rimosso." : result?.code === "assignment_unavailable" ? "Questo servizio è già assegnato o non è disponibile." : "Operazione non riuscita. Controlla i dati e riprova.");
       }
       router.refresh();
       return true;

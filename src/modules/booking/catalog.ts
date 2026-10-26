@@ -3,6 +3,8 @@ import { requireRole, uuidPattern } from "@/modules/identity/actor";
 import { getPool } from "@/modules/identity/db";
 import { ApiError } from "@/modules/identity/http";
 
+import { withinWeeklyHours } from "./time";
+
 type ServiceRow = { id: string; name: string; duration_minutes: number; price_cents: number; active: boolean };
 type StaffRow = { id: string; display_name: string; active: boolean };
 type AssignmentRow = { staff_id: string; service_id: string };
@@ -127,13 +129,38 @@ export async function removeWeeklyHours(actor: ActorContext, staffId: string, ho
   requireRole(actor, ["owner", "admin"]);
   validId(staffId);
   validId(hourId);
-  const result = await getPool().query(
-    `DELETE FROM app.weekly_hours h USING app.memberships m
-      WHERE h.organization_id = $1 AND h.staff_id = $3 AND h.id = $4
-        AND m.organization_id = $1 AND m.user_id = $2 AND m.role IN ('owner', 'admin')
-     RETURNING h.id`,
-    [actor.organizationId, actor.userId, staffId, hourId],
-  );
-  if (!result.rows[0]) throw new ApiError(404, "hours_not_found", "Weekly hours not found");
-  return { id: hourId };
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    const staff = await client.query<{ time_zone: string }>(
+      `SELECT o.time_zone FROM app.staff s
+         JOIN app.organizations o ON o.id = s.organization_id
+         JOIN app.memberships m ON m.organization_id = s.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+        WHERE s.organization_id = $1 AND s.id = $3 FOR UPDATE OF s`,
+      [actor.organizationId, actor.userId, staffId],
+    );
+    if (!staff.rows[0]) throw new ApiError(404, "staff_not_found", "Staff member not found");
+    const hours = await client.query<{ id: string; weekday: number; start_minute: number; end_minute: number }>(
+      "SELECT id, weekday, start_minute, end_minute FROM app.weekly_hours WHERE organization_id = $1 AND staff_id = $2",
+      [actor.organizationId, staffId],
+    );
+    if (!hours.rows.some((row) => row.id === hourId)) throw new ApiError(404, "hours_not_found", "Weekly hours not found");
+    const remaining = hours.rows.filter((row) => row.id !== hourId).map((row) => ({ weekday: row.weekday, startMinute: row.start_minute, endMinute: row.end_minute }));
+    const appointments = await client.query<{ starts_at: Date; ends_at: Date }>(
+      `SELECT starts_at, ends_at FROM app.appointments WHERE organization_id = $1 AND staff_id = $2
+        AND status = 'confirmed' AND starts_at >= CURRENT_TIMESTAMP`,
+      [actor.organizationId, staffId],
+    );
+    if (appointments.rows.some((row) => !withinWeeklyHours(row.starts_at, row.ends_at, staff.rows[0].time_zone, remaining))) {
+      throw new ApiError(409, "hours_in_use", "Confirmed appointments require these hours");
+    }
+    await client.query("DELETE FROM app.weekly_hours WHERE organization_id = $1 AND staff_id = $2 AND id = $3", [actor.organizationId, staffId, hourId]);
+    await client.query("COMMIT");
+    return { id: hourId };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
