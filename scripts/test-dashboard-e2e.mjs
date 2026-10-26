@@ -162,7 +162,7 @@ try {
   await page.waitForURL(new RegExp(`org=${secondOrg.id}`));
   await page.getByRole("heading", { name: secondOrg.name }).waitFor();
   assert(await page.getByRole("heading", { name: secondOrg.name }).isVisible(), "Tenant switch failed");
-  assert(await page.getByText("Prenotazioni", { exact: true }).count() > 0, "Module status missing");
+  assert(await page.getByRole("link", { name: "Apri il catalogo" }).count() > 0, "Booking catalog link missing");
   await assertAccessible(page, "dashboard desktop");
   await page.screenshot({ path: "/tmp/omnidesk-dashboard-desktop.png", fullPage: true });
 
@@ -172,6 +172,24 @@ try {
   assert(!overflow, "Mobile dashboard has horizontal overflow");
   await assertAccessible(page, "dashboard mobile");
   await page.screenshot({ path: "/tmp/omnidesk-dashboard-mobile.png", fullPage: true });
+
+  await page.getByRole("link", { name: "Apri il catalogo" }).click();
+  await page.waitForURL(/\/dashboard\/booking\?/);
+  await page.getByRole("heading", { name: "Servizi e orari" }).waitFor();
+  assert(await page.getByText("Nessun servizio configurato.").isVisible(), "Booking empty state missing");
+  assert(!await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), "Mobile booking catalog has horizontal overflow");
+  await assertAccessible(page, "booking catalog mobile");
+  await page.locator('input[name="name"]').fill("Taglio prova");
+  await page.locator('input[name="price"]').fill("18.50");
+  await page.getByRole("button", { name: "Aggiungi servizio" }).click();
+  await page.getByText("Taglio prova").waitFor();
+  await page.locator('input[name="displayName"]').fill("Giulia prova");
+  await page.getByRole("button", { name: "Aggiungi persona" }).click();
+  await page.getByText("Giulia prova").first().waitFor();
+  await page.getByRole("button", { name: "Assegna servizio" }).click();
+  await page.getByRole("button", { name: "Aggiungi orario" }).click();
+  await page.getByText("Lunedì · 09:00–17:00").waitFor();
+  await assertAccessible(page, "booking catalog configured mobile");
 
   await page.goto(`${origin}/dashboard?org=${otherOrg.id}`);
   await page.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();

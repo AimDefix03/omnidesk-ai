@@ -61,6 +61,8 @@ jobs:
         run: npm run test:identity
       - name: AI Core integration tests (mock provider)
         run: npm run test:ai
+      - name: Booking catalog integration tests
+        run: npm run test:booking
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - name: Dashboard browser integration tests

@@ -1,10 +1,10 @@
 # OmniDesk AI
 
-Piattaforma SaaS multi-tenant per assistenti AI configurabili. Il primo MVP serve attività di barberia: risposte basate su informazioni approvate e, in una fase successiva, prenotazioni confermate dal database. Sono presenti autenticazione, API identity, dashboard, knowledge base pubblicabile e assistente informativo di sola lettura. Il booking non è ancora implementato.
+Piattaforma SaaS multi-tenant per assistenti AI configurabili. Il primo MVP serve attività di barberia: risposte basate su informazioni approvate e, in una fase successiva, prenotazioni confermate dal database. Sono presenti autenticazione, API identity, dashboard, knowledge base pubblicabile, assistente informativo di sola lettura e configurazione iniziale di servizi/staff/orari. Slot e appuntamenti non sono ancora implementati.
 
 ## Stato e percorso
 
-Leggere [ROADMAP](docs/ROADMAP.md), [PROGRESS](docs/PROGRESS.md) e [HANDOFF](docs/HANDOFF.md). I task 2.1–2.6 completano la foundation della Fase 2. La Fase 3 aggiunge l'AI Core informativo; il booking appartiene alla Fase 4.
+Leggere [ROADMAP](docs/ROADMAP.md), [PROGRESS](docs/PROGRESS.md) e [HANDOFF](docs/HANDOFF.md). I task 2.1–2.6 completano la foundation della Fase 2. La Fase 3 aggiunge l'AI Core informativo; la Fase 4 booking è in corso.
 
 ## Sviluppo locale
 
@@ -40,9 +40,10 @@ npm run build
 npm run test:identity
 npm run test:dashboard
 npm run test:ai
+npm run test:booking
 ```
 
-`db:test:migrations`, `auth:spike`, `test:identity`, `test:dashboard` e `test:ai` creano database temporanei e li eliminano al termine. I test identity, dashboard e AI avviano temporaneamente Next.js su una porta locale libera e richiedono una build aggiornata. `test:ai` usa un provider simulato, senza chiamate esterne. Il test dashboard usa Chromium di Playwright: prima eseguire `npx playwright install chromium`. Le migrazioni usano solo `MIGRATION_DATABASE_URL`; l'app usa il ruolo limitato di `DATABASE_URL`. `db:down` esegue il rollback dell'ultima migrazione nel database admin selezionato; usarlo solo sull'ambiente desiderato. `docker compose down` arresta PostgreSQL e conserva il volume dati. `.env` e `.env.local` non vanno committati.
+`db:test:migrations`, `auth:spike`, `test:identity`, `test:dashboard`, `test:ai` e `test:booking` creano database temporanei e li eliminano al termine. I test di integrazione avviano temporaneamente Next.js su una porta locale libera e richiedono una build aggiornata. `test:ai` usa un provider simulato, senza chiamate esterne. Il test dashboard usa Chromium di Playwright: prima eseguire `npx playwright install chromium`. Le migrazioni usano solo `MIGRATION_DATABASE_URL`; l'app usa il ruolo limitato di `DATABASE_URL`. `db:down` esegue il rollback dell'ultima migrazione nel database admin selezionato; usarlo solo sull'ambiente desiderato. `docker compose down` arresta PostgreSQL e conserva il volume dati. `.env` e `.env.local` non vanno committati.
 
 ## API identity (foundation)
 
@@ -50,7 +51,11 @@ Better Auth espone `/api/auth/*`. Le API `/api/v1/organizations` permettono a un
 
 ## Dashboard iniziale
 
-`/sign-in` offre accesso e creazione account; `/dashboard` richiede una sessione. Il selettore organizzazione usa `?org=` solo per la scelta: il server verifica la membership nel database prima di mostrare ruolo, fuso orario e numero dei membri. Chi non ha organizzazioni può crearne una. `/dashboard/knowledge?org=...` permette a owner e admin di creare bozze e pubblicare o ritirare fonti; i member vedono solo le fonti pubblicate. `/dashboard/ai?org=...` risponde usando solo fonti pubblicate pertinenti e mostra i riferimenti. Il modulo prenotazioni è ancora in preparazione. `npm run test:dashboard` verifica i flussi iniziali in browser con database isolato, due tenant, layout mobile e controlli axe di accessibilità base.
+`/sign-in` offre accesso e creazione account; `/dashboard` richiede una sessione. Il selettore organizzazione usa `?org=` solo per la scelta: il server verifica la membership nel database prima di mostrare ruolo, fuso orario e numero dei membri. Chi non ha organizzazioni può crearne una. `/dashboard/knowledge?org=...` permette a owner e admin di creare bozze e pubblicare o ritirare fonti; i member vedono solo le fonti pubblicate. `/dashboard/ai?org=...` risponde usando solo fonti pubblicate pertinenti e mostra i riferimenti. `/dashboard/booking?org=...` permette di configurare servizi, persone dello staff, assegnazioni e orari settimanali. `npm run test:dashboard` verifica i flussi iniziali in browser con database isolato, due tenant, layout mobile e controlli axe di accessibilità base.
+
+## Booking: catalogo iniziale
+
+Owner e admin possono creare servizi con durata a passi di 5 minuti e prezzo in centesimi, creare persone dello staff, assegnare servizi e impostare intervalli settimanali nel fuso IANA dell'organizzazione. I membri possono leggere il catalogo. Il database rifiuta assegnazioni cross-tenant e intervalli sovrapposti anche con richieste concorrenti. La pagina permette di rimuovere un intervallo; modifica di servizi/staff, assenze, disponibilità, appuntamenti, outbox e notifiche seguiranno nelle parti successive della Fase 4. Nessuno slot mostrato ora è prenotabile.
 
 ## AI Core informativo
 

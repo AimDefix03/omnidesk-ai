@@ -42,9 +42,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
           <span className="sidebar-link sidebar-link-active" aria-current="page">Panoramica</span>
           {actor && <Link className="sidebar-link" href={`/dashboard/knowledge?org=${actor.organizationId}`}>Informazioni</Link>}
           {actor && <Link className="sidebar-link" href={`/dashboard/ai?org=${actor.organizationId}`}>Assistente AI</Link>}
-          <span className="sidebar-link sidebar-link-disabled">Prenotazioni <small>In arrivo</small></span>
+          {actor && <Link className="sidebar-link" href={`/dashboard/booking?org=${actor.organizationId}`}>Servizi e orari</Link>}
         </nav>
-        <div className="sidebar-footer">AI Core · Fase 3</div>
+        <div className="sidebar-footer">Booking · Fase 4</div>
       </aside>
 
       <div className="dashboard-main">
@@ -89,9 +89,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
               </section>
 
               <section className="module-section" aria-labelledby="modules-title">
-                <div className="section-heading"><h2 id="modules-title">Moduli</h2><p>Anteprima AI informativa; funzioni operative nelle prossime fasi.</p></div>
+                <div className="section-heading"><h2 id="modules-title">Moduli</h2><p>Catalogo operativo e assistente informativo.</p></div>
                 <div className="module-grid">
-                  <article className="module-card"><span className="module-status">In preparazione</span><h3>Prenotazioni</h3><p>Calendario, servizi e disponibilità non sono ancora attivi. Qui compariranno i dati confermati dal database.</p></article>
+                  <article className="module-card"><span className="module-status">Configurazione</span><h3>Servizi e orari</h3><p>Imposta servizi, staff e orari settimanali. Disponibilità e prenotazioni arriveranno nella prossima parte della fase.</p><Link className="button button-secondary module-action" href={`/dashboard/booking?org=${actor.organizationId}`}>Apri il catalogo</Link></article>
                   <article className="module-card"><span className="module-status">Disponibile</span><h3>Informazioni aziendali</h3><p>Crea bozze e pubblica solo contenuti verificati per questa organizzazione.</p><Link className="button button-secondary module-action" href={`/dashboard/knowledge?org=${actor.organizationId}`}>Apri le fonti</Link></article>
                   <article className="module-card"><span className="module-status">Anteprima</span><h3>Assistente AI</h3><p>Risposte basate sulle fonti pubblicate, con citazioni e senza azioni di prenotazione.</p><Link className="button button-secondary module-action" href={`/dashboard/ai?org=${actor.organizationId}`}>Prova l’assistente</Link></article>
                 </div>
