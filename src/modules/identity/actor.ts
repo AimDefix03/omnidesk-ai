@@ -23,6 +23,10 @@ export async function authenticatedUserId(request: Request): Promise<string> {
 export async function resolveActor(request: Request): Promise<ActorContext> {
   const userId = await authenticatedUserId(request);
   const organizationId = request.headers.get("x-organization-id");
+  return resolveActorForUser(userId, organizationId);
+}
+
+export async function resolveActorForUser(userId: string, organizationId: string | null): Promise<ActorContext> {
   if (!organizationId || !uuidPattern.test(organizationId)) {
     throw new ApiError(400, "invalid_organization", "A valid organization selector is required");
   }

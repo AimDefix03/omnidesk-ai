@@ -1,0 +1,184 @@
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { createServer } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import AxeBuilder from "@axe-core/playwright";
+import { chromium } from "playwright";
+import pg from "pg";
+
+const adminDatabaseUrl = process.env.MIGRATION_DATABASE_URL;
+const runtimeDatabaseUrl = process.env.DATABASE_URL;
+if (!adminDatabaseUrl || !runtimeDatabaseUrl) throw new Error("Both database URLs are required");
+
+const databaseName = `omnidesk_dashboard_test_${randomBytes(6).toString("hex")}`;
+const testAdminUrl = new URL(adminDatabaseUrl);
+testAdminUrl.pathname = `/${databaseName}`;
+const testRuntimeUrl = new URL(runtimeDatabaseUrl);
+testRuntimeUrl.pathname = `/${databaseName}`;
+const admin = new pg.Client({ connectionString: adminDatabaseUrl });
+const testDb = new pg.Client({ connectionString: testAdminUrl.toString() });
+const cwd = fileURLToPath(new URL("..", import.meta.url));
+const migrationCli = fileURLToPath(new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url));
+const nextCli = fileURLToPath(new URL("../node_modules/next/dist/bin/next", import.meta.url));
+let adminConnected = false;
+let server;
+let browser;
+
+async function freePort() {
+  const listener = createServer();
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const address = listener.address();
+  if (!address || typeof address === "string") throw new Error("Could not allocate a port");
+  await new Promise((resolve) => listener.close(resolve));
+  return address.port;
+}
+
+async function assertAccessible(page, label) {
+  const report = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  if (report.violations.length) {
+    throw new Error(`${label} accessibility violations: ${report.violations.map((item) => item.id).join(", ")}`);
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+try {
+  await admin.connect();
+  adminConnected = true;
+  await admin.query(`CREATE DATABASE "${databaseName}"`);
+  await testDb.connect();
+  const migrated = spawnSync(process.execPath, [migrationCli, "up", "-m", "db/migrations", "--migrations-schema", "public"], {
+    cwd,
+    env: { ...process.env, DATABASE_URL: testAdminUrl.toString() },
+    stdio: "ignore",
+  });
+  if (migrated.error || migrated.status !== 0) throw new Error("Could not migrate test database");
+
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  server = spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
+    cwd,
+    env: {
+      ...process.env,
+      DATABASE_URL: testRuntimeUrl.toString(),
+      BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+      BETTER_AUTH_URL: origin,
+    },
+    stdio: "ignore",
+  });
+  let ready = false;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (server.exitCode !== null) throw new Error("Next.js server exited before becoming ready");
+    try {
+      if ((await fetch(origin, { signal: AbortSignal.timeout(1000) })).ok) {
+        ready = true;
+        break;
+      }
+    } catch {
+      // Server is still starting.
+    }
+    await delay(250);
+  }
+  if (!ready) throw new Error("Next.js server did not become ready");
+
+  async function signUp(label) {
+    const email = `${label.toLowerCase().replaceAll(" ", "-")}-${randomBytes(6).toString("hex")}@example.invalid`;
+    const password = randomBytes(18).toString("base64url");
+    const response = await fetch(`${origin}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ email, password, name: label }),
+    });
+    assert(response.ok, `${label} sign-up failed: HTTP ${response.status} ${await response.text()}`);
+    const cookie = response.headers.getSetCookie().map((part) => part.split(";", 1)[0]).join("; ");
+    return { email, password, cookie };
+  }
+
+  async function createOrg(cookie, name) {
+    const response = await fetch(`${origin}/api/v1/organizations`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin, cookie },
+      body: JSON.stringify({ name, timeZone: "Europe/Rome" }),
+    });
+    assert(response.status === 201, `${name} creation failed: HTTP ${response.status}`);
+    return (await response.json()).organization;
+  }
+
+  const alice = await signUp("Alice Test");
+  const bob = await signUp("Bob Test");
+  const firstOrg = await createOrg(alice.cookie, "Barberia Centro");
+  const secondOrg = await createOrg(alice.cookie, "Studio Nord");
+  const otherOrg = await createOrg(bob.cookie, "Altro tenant");
+
+  browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  await page.goto(`${origin}/dashboard`);
+  await page.waitForURL(`${origin}/sign-in`);
+  assert(await page.getByRole("heading", { name: "Il tuo spazio operativo, senza rumore." }).isVisible(), "Sign-in screen missing");
+  await assertAccessible(page, "sign-in");
+
+  await page.getByLabel("Email").fill(alice.email);
+  await page.getByLabel("Password").fill(alice.password);
+  await page.getByRole("button", { name: "Accedi alla dashboard" }).click();
+  await page.waitForURL(`${origin}/dashboard`);
+  await page.getByRole("heading", { name: firstOrg.name }).waitFor();
+  assert(await page.getByRole("heading", { name: firstOrg.name }).isVisible(), `First tenant not selected: ${await page.locator("body").innerText()}`);
+
+  await page.getByLabel("Cambia organizzazione").selectOption(secondOrg.id);
+  await page.getByRole("button", { name: "Apri", exact: true }).click();
+  await page.waitForURL(new RegExp(`org=${secondOrg.id}`));
+  await page.getByRole("heading", { name: secondOrg.name }).waitFor();
+  assert(await page.getByRole("heading", { name: secondOrg.name }).isVisible(), "Tenant switch failed");
+  assert(await page.getByText("Prenotazioni", { exact: true }).count() > 0, "Module status missing");
+  await assertAccessible(page, "dashboard desktop");
+  await page.screenshot({ path: "/tmp/omnidesk-dashboard-desktop.png", fullPage: true });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(await page.getByRole("heading", { name: secondOrg.name }).isVisible(), "Mobile dashboard missing tenant");
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  assert(!overflow, "Mobile dashboard has horizontal overflow");
+  await assertAccessible(page, "dashboard mobile");
+  await page.screenshot({ path: "/tmp/omnidesk-dashboard-mobile.png", fullPage: true });
+
+  await page.goto(`${origin}/dashboard?org=${otherOrg.id}`);
+  await page.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();
+  assert(await page.getByRole("heading", { name: "Non troviamo questo workspace." }).isVisible(), "Cross-tenant dashboard was not denied");
+  await page.goto(`${origin}/dashboard?org=${secondOrg.id}`);
+  await page.getByRole("button", { name: "Esci" }).click();
+  await page.waitForURL(`${origin}/sign-in`);
+  await page.goto(`${origin}/dashboard`);
+  await page.waitForURL(`${origin}/sign-in`);
+
+  const fresh = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const freshPage = await fresh.newPage();
+  await freshPage.goto(`${origin}/sign-in`);
+  await freshPage.getByRole("button", { name: "Crea account", exact: true }).first().click();
+  await freshPage.getByLabel("Nome", { exact: true }).fill("Carla Test");
+  await freshPage.getByLabel("Email").fill(`carla-${randomBytes(6).toString("hex")}@example.invalid`);
+  await freshPage.getByLabel("Password").fill(randomBytes(18).toString("base64url"));
+  await freshPage.getByRole("button", { name: "Crea account", exact: true }).last().click();
+  await freshPage.waitForURL(`${origin}/dashboard`);
+  await freshPage.getByRole("heading", { name: "Nessuna organizzazione ancora" }).waitFor();
+  assert(await freshPage.getByRole("heading", { name: "Nessuna organizzazione ancora" }).isVisible(), "Empty state missing");
+  await assertAccessible(freshPage, "empty dashboard");
+  await freshPage.getByLabel("Nome organizzazione").fill("Nuova organizzazione");
+  await freshPage.getByRole("button", { name: "Crea organizzazione" }).click();
+  await freshPage.waitForURL(/org=/);
+  await freshPage.getByRole("heading", { name: "Nuova organizzazione" }).waitFor();
+  assert(await freshPage.getByRole("heading", { name: "Nuova organizzazione" }).isVisible(), "Empty-state action failed");
+
+  console.log("Dashboard e2e: login, tenant switch/deny, empty state, logout, mobile and axe passed");
+} finally {
+  await browser?.close().catch(() => undefined);
+  if (server && server.exitCode === null) {
+    server.kill("SIGTERM");
+    await Promise.race([new Promise((resolve) => server.once("exit", resolve)), delay(5000)]);
+  }
+  await testDb.end().catch(() => undefined);
+  if (adminConnected) await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+  await admin.end().catch(() => undefined);
+}

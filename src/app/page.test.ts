@@ -7,7 +7,7 @@ describe("home page smoke", () => {
   it("renders the foundation status", () => {
     const html = renderToStaticMarkup(HomePage());
 
-    expect(html).toContain("<h1>OmniDesk AI</h1>");
-    expect(html).toContain("La foundation applicativa è in preparazione.");
+    expect(html).toContain("<h1>Uno spazio chiaro per il tuo lavoro.</h1>");
+    expect(html).toContain("Vai alla dashboard");
   });
 });

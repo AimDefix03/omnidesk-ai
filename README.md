@@ -1,10 +1,10 @@
 # OmniDesk AI
 
-Piattaforma SaaS multi-tenant per assistenti AI configurabili. Il primo MVP serve attività di barberia: risposte basate su informazioni approvate e prenotazioni confermate dal database. È presente la foundation Next.js del task 2.1; le funzionalità di dominio non sono ancora implementate.
+Piattaforma SaaS multi-tenant per assistenti AI configurabili. Il primo MVP serve attività di barberia: risposte basate su informazioni approvate e prenotazioni confermate dal database. Sono presenti autenticazione, API identity e dashboard iniziale; le funzionalità di dominio non sono ancora implementate.
 
 ## Stato e percorso
 
-Leggere [ROADMAP](docs/ROADMAP.md), [PROGRESS](docs/PROGRESS.md) e [HANDOFF](docs/HANDOFF.md). La Fase 2 è iniziata con il solo task 2.1. Non sono necessari account o credenziali per avviare lo scheletro applicativo.
+Leggere [ROADMAP](docs/ROADMAP.md), [PROGRESS](docs/PROGRESS.md) e [HANDOFF](docs/HANDOFF.md). I task 2.1–2.5 della Fase 2 sono completati; il task 2.6 riguarda la CI.
 
 ## Sviluppo locale
 
@@ -15,7 +15,7 @@ npm ci
 npm run dev
 ```
 
-Verifiche del task 2.1:
+Verifiche di base:
 
 ```sh
 npm run build
@@ -24,7 +24,7 @@ npm run lint
 npm test
 ```
 
-La pagina iniziale indica soltanto lo stato della foundation. Le funzionalità di autenticazione e dominio saranno implementate nei task successivi della roadmap.
+La pagina iniziale rimanda alla dashboard. Per usarla, configurare prima PostgreSQL e le variabili d'ambiente come indicato sotto.
 
 ## PostgreSQL locale
 
@@ -38,15 +38,20 @@ npm run db:test:migrations
 npm run auth:spike
 npm run build
 npm run test:identity
+npm run test:dashboard
 ```
 
-`db:test:migrations`, `auth:spike` e `test:identity` creano database temporanei e li eliminano al termine. Il test identity avvia temporaneamente Next.js su una porta locale libera e richiede una build aggiornata. Le migrazioni usano solo `MIGRATION_DATABASE_URL`; l'app usa il ruolo limitato di `DATABASE_URL`. `db:down` esegue il rollback dell'ultima migrazione nel database admin selezionato; usarlo solo sull'ambiente desiderato. `docker compose down` arresta PostgreSQL e conserva il volume dati. `.env` non va committato.
+`db:test:migrations`, `auth:spike`, `test:identity` e `test:dashboard` creano database temporanei e li eliminano al termine. I test identity e dashboard avviano temporaneamente Next.js su una porta locale libera e richiedono una build aggiornata. Il test dashboard usa Chromium di Playwright: prima eseguire `npx playwright install chromium`. Le migrazioni usano solo `MIGRATION_DATABASE_URL`; l'app usa il ruolo limitato di `DATABASE_URL`. `db:down` esegue il rollback dell'ultima migrazione nel database admin selezionato; usarlo solo sull'ambiente desiderato. `docker compose down` arresta PostgreSQL e conserva il volume dati. `.env` non va committato.
 
 ## API identity (foundation)
 
 Better Auth espone `/api/auth/*`. Le API `/api/v1/organizations` permettono a un utente autenticato di creare un'organizzazione (diventa owner) e vedere soltanto le proprie organizzazioni. `/api/v1/organizations/current` e `/api/v1/organizations/current/memberships` richiedono l'header `x-organization-id`: il server verifica la membership prima di leggere o modificare dati. L'owner può aggiungere utenti già registrati come `admin` o `member`; owner e admin possono leggere l'elenco, mentre un member può leggere solo l'organizzazione. Le richieste POST richiedono `Origin` uguale a `BETTER_AUTH_URL`.
 
-Questa foundation non include ancora inviti, verifica email, rate limit, dashboard o RLS. Il runtime ha grant SQL limitati alle tabelle necessarie, ma il controllo tenant resta nell'applicazione. Non è pronta per essere esposta pubblicamente.
+## Dashboard iniziale
+
+`/sign-in` offre accesso e creazione account; `/dashboard` richiede una sessione. Il selettore organizzazione usa `?org=` solo per la scelta: il server verifica la membership nel database prima di mostrare ruolo, fuso orario e numero dei membri. Chi non ha organizzazioni può crearne una. Sono presenti stati di caricamento, errore e organizzazione non disponibile. I moduli prenotazioni e assistente sono indicati come in preparazione, senza metriche fittizie. `npm run test:dashboard` verifica i flussi in browser con database isolato, due tenant, layout mobile e controlli axe di accessibilità base.
+
+Questa foundation non include ancora inviti, verifica email, rate limit o RLS. Il runtime ha grant SQL limitati alle tabelle necessarie, ma il controllo tenant resta nell'applicazione. Non è pronta per essere esposta pubblicamente.
 
 ## Principi
 
