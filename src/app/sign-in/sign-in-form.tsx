@@ -3,6 +3,20 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
+type AuthFailure = { code?: string; message?: string } | null;
+
+function failureMessage(mode: "sign-in" | "sign-up", status: number, failure: AuthFailure): string {
+  if (status === 429) return "Troppi tentativi ravvicinati. Attendi qualche minuto e riprova.";
+  if (failure?.code === "VALIDATION_ERROR" && /email/i.test(failure.message ?? "")) {
+    return "Inserisci un indirizzo email completo, per esempio nome@dominio.it.";
+  }
+  if (mode === "sign-in") return "Email o password non validi.";
+  if (failure?.code === "PASSWORD_TOO_SHORT") return "La password deve contenere almeno 8 caratteri.";
+  if (failure?.code === "PASSWORD_TOO_LONG") return "La password non può superare 128 caratteri.";
+  if (status === 422) return "Impossibile creare l’account. Se hai già usato questa email, scegli Accedi.";
+  return "Non è stato possibile creare l’account. Controlla i dati inseriti.";
+}
+
 export function SignInForm() {
   const router = useRouter();
   const [mode, setMode] = useState<"sign-in" | "sign-up">("sign-in");
@@ -24,7 +38,8 @@ export function SignInForm() {
         body: JSON.stringify(mode === "sign-in" ? { email, password } : { email, password, name }),
       });
       if (!response.ok) {
-        setError(mode === "sign-in" ? "Email o password non validi." : "Non è stato possibile creare l’account. Controlla i dati inseriti.");
+        const failure = await response.json().catch(() => null) as AuthFailure;
+        setError(failureMessage(mode, response.status, failure));
         return;
       }
       router.replace("/dashboard");
@@ -46,8 +61,8 @@ export function SignInForm() {
       <p className="muted">{mode === "sign-in" ? "Usa le credenziali del tuo account." : "Crea un account per configurare la prima organizzazione."}</p>
       <form onSubmit={submit} className="form-stack">
         {mode === "sign-up" && <label>Nome <input name="name" type="text" autoComplete="name" required maxLength={120} /></label>}
-        <label>Email <input name="email" type="email" autoComplete="email" required /></label>
-        <label>Password <input name="password" type="password" autoComplete={mode === "sign-in" ? "current-password" : "new-password"} minLength={8} required /></label>
+        <label>Email <input name="email" type="email" autoComplete="email" required />{mode === "sign-up" && <span className="field-hint">Usa un indirizzo completo, per esempio nome@dominio.it.</span>}</label>
+        <label>Password <input name="password" type="password" autoComplete={mode === "sign-in" ? "current-password" : "new-password"} minLength={8} maxLength={128} required />{mode === "sign-up" && <span className="field-hint">Da 8 a 128 caratteri.</span>}</label>
         {error && <p className="form-error" role="alert">{error}</p>}
         <button className="button button-primary button-wide" type="submit" disabled={pending}>
           {pending ? "Attendi…" : mode === "sign-in" ? "Accedi alla dashboard" : "Crea account"}

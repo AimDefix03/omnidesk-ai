@@ -51,7 +51,7 @@ Better Auth espone `/api/auth/*`. Le API `/api/v1/organizations` permettono a un
 
 `/sign-in` offre accesso e creazione account; `/dashboard` richiede una sessione. Il selettore organizzazione usa `?org=` solo per la scelta: il server verifica la membership nel database prima di mostrare ruolo, fuso orario e numero dei membri. Chi non ha organizzazioni può crearne una. Sono presenti stati di caricamento, errore e organizzazione non disponibile. I moduli prenotazioni e assistente sono indicati come in preparazione, senza metriche fittizie. `npm run test:dashboard` verifica i flussi in browser con database isolato, due tenant, layout mobile e controlli axe di accessibilità base.
 
-Questa foundation non include ancora inviti, verifica email, rate limit o RLS. Il runtime ha grant SQL limitati alle tabelle necessarie, ma il controllo tenant resta nell'applicazione. Non è pronta per essere esposta pubblicamente.
+Questa foundation non include ancora inviti, verifica email, una policy applicativa di rate limit o RLS. Better Auth può limitare i tentativi ravvicinati con una risposta `429`; la pagina di accesso la segnala. Il runtime ha grant SQL limitati alle tabelle necessarie, ma il controllo tenant resta nell'applicazione. Non è pronta per essere esposta pubblicamente.
 
 ## CI
 

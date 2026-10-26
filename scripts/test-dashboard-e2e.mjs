@@ -108,10 +108,8 @@ try {
   }
 
   const alice = await signUp("Alice Test");
-  const bob = await signUp("Bob Test");
   const firstOrg = await createOrg(alice.cookie, "Barberia Centro");
   const secondOrg = await createOrg(alice.cookie, "Studio Nord");
-  const otherOrg = await createOrg(bob.cookie, "Altro tenant");
 
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -120,6 +118,37 @@ try {
   await page.waitForURL(`${origin}/sign-in`);
   assert(await page.getByRole("heading", { name: "Il tuo spazio operativo, senza rumore." }).isVisible(), "Sign-in screen missing");
   await assertAccessible(page, "sign-in");
+
+  await page.getByRole("button", { name: "Crea account", exact: true }).first().click();
+  await page.getByLabel("Nome", { exact: true }).fill("Prova");
+  await page.getByLabel("Email").fill("utente@prova");
+  await page.getByLabel("Password").fill("password-di-test-123");
+  await page.getByRole("button", { name: "Crea account", exact: true }).last().click();
+  await page.getByText("Inserisci un indirizzo email completo", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "Accedi", exact: true }).click();
+
+  const fresh = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const freshPage = await fresh.newPage();
+  await freshPage.goto(`${origin}/sign-in`);
+  await freshPage.getByRole("button", { name: "Crea account", exact: true }).first().click();
+  await freshPage.getByLabel("Nome", { exact: true }).fill("Carla Test");
+  await freshPage.getByLabel("Email").fill(`carla-${randomBytes(6).toString("hex")}@example.invalid`);
+  await freshPage.getByLabel("Password").fill(randomBytes(18).toString("base64url"));
+  const freshSignUpResponse = freshPage.waitForResponse((response) => response.url().endsWith("/api/auth/sign-up/email"));
+  await freshPage.getByRole("button", { name: "Crea account", exact: true }).last().click();
+  const signUpResult = await freshSignUpResponse;
+  assert(signUpResult.ok(), `Fresh account sign-up failed: HTTP ${signUpResult.status()} ${await signUpResult.text()}`);
+  await freshPage.waitForURL(`${origin}/dashboard`);
+  await freshPage.getByRole("heading", { name: "Nessuna organizzazione ancora" }).waitFor();
+  assert(await freshPage.getByRole("heading", { name: "Nessuna organizzazione ancora" }).isVisible(), "Empty state missing");
+  await assertAccessible(freshPage, "empty dashboard");
+  await freshPage.getByLabel("Nome organizzazione").fill("Nuova organizzazione");
+  await freshPage.getByRole("button", { name: "Crea organizzazione" }).click();
+  await freshPage.waitForURL(/org=/);
+  await freshPage.getByRole("heading", { name: "Nuova organizzazione" }).waitFor();
+  assert(await freshPage.getByRole("heading", { name: "Nuova organizzazione" }).isVisible(), "Empty-state action failed");
+  const otherOrg = { id: new URL(freshPage.url()).searchParams.get("org") };
+  assert(otherOrg.id, "Fresh organization selector missing");
 
   await page.getByLabel("Email").fill(alice.email);
   await page.getByLabel("Password").fill(alice.password);
@@ -152,24 +181,6 @@ try {
   await page.waitForURL(`${origin}/sign-in`);
   await page.goto(`${origin}/dashboard`);
   await page.waitForURL(`${origin}/sign-in`);
-
-  const fresh = await browser.newContext({ viewport: { width: 390, height: 844 } });
-  const freshPage = await fresh.newPage();
-  await freshPage.goto(`${origin}/sign-in`);
-  await freshPage.getByRole("button", { name: "Crea account", exact: true }).first().click();
-  await freshPage.getByLabel("Nome", { exact: true }).fill("Carla Test");
-  await freshPage.getByLabel("Email").fill(`carla-${randomBytes(6).toString("hex")}@example.invalid`);
-  await freshPage.getByLabel("Password").fill(randomBytes(18).toString("base64url"));
-  await freshPage.getByRole("button", { name: "Crea account", exact: true }).last().click();
-  await freshPage.waitForURL(`${origin}/dashboard`);
-  await freshPage.getByRole("heading", { name: "Nessuna organizzazione ancora" }).waitFor();
-  assert(await freshPage.getByRole("heading", { name: "Nessuna organizzazione ancora" }).isVisible(), "Empty state missing");
-  await assertAccessible(freshPage, "empty dashboard");
-  await freshPage.getByLabel("Nome organizzazione").fill("Nuova organizzazione");
-  await freshPage.getByRole("button", { name: "Crea organizzazione" }).click();
-  await freshPage.waitForURL(/org=/);
-  await freshPage.getByRole("heading", { name: "Nuova organizzazione" }).waitFor();
-  assert(await freshPage.getByRole("heading", { name: "Nuova organizzazione" }).isVisible(), "Empty-state action failed");
 
   console.log("Dashboard e2e: login, tenant switch/deny, empty state, logout, mobile and axe passed");
 } finally {
