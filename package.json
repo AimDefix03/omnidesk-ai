@@ -25,6 +25,7 @@
     "proxy:origin": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/local-origin.mjs",
     "proxy:local": "node --env-file-if-exists=.env scripts/local-proxy.mjs",
     "test:proxy": "node --env-file-if-exists=.env scripts/test-local-proxy.mjs",
+    "test:caddy": "node scripts/test-caddy-proxy.mjs",
     "notifications:once": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/notification-worker.mjs",
     "notifications:worker": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/notification-worker.mjs --loop"
   },

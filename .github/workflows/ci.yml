@@ -65,6 +65,8 @@ jobs:
         run: npm run test:booking
       - name: Local proxy and pruning integration tests
         run: npm run test:proxy
+      - name: Caddy proxy configuration test
+        run: npm run test:caddy
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - name: Dashboard browser integration tests

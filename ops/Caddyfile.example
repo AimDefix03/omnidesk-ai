@@ -1,0 +1,44 @@
+# Local validation: OMNIDESK_SITE_ADDRESS=:8080. For deployment set a real HTTPS hostname.
+# Caddy must receive client connections directly; no upstream CDN/proxy is trusted here.
+{
+	log {
+		format filter {
+			request>uri delete
+			request>headers delete
+			request>host delete
+			request>remote_ip delete
+			request>client_ip delete
+		}
+	}
+}
+
+{$OMNIDESK_SITE_ADDRESS:localhost:8080} {
+	log {
+		output stdout
+		format filter {
+			request>uri delete
+			request>headers delete
+			request>host delete
+			request>remote_ip delete
+			request>client_ip delete
+			resp_headers delete
+		}
+	}
+
+	@booking path /book/* /api/v1/public/booking/*
+	header @booking Cache-Control "no-store"
+	header @booking Referrer-Policy "no-referrer"
+
+	reverse_proxy unix//run/omnidesk/origin.sock {
+		header_up Host {hostport}
+		header_up -Forwarded
+		header_up -X-Real-IP
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Host {hostport}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Auth-Client-IP {remote_host}
+		header_up X-Auth-Proxy-Secret {$AUTH_PROXY_SECRET}
+		header_up X-Booking-Client-IP {remote_host}
+		header_up X-Booking-Proxy-Secret {$PUBLIC_BOOKING_PROXY_SECRET}
+	}
+}
