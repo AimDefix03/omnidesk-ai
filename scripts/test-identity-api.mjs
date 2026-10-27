@@ -62,6 +62,7 @@ try {
       DATABASE_URL: runtimeTestUrl.toString(),
       BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
       BETTER_AUTH_URL: origin,
+      AUTH_VERIFICATION_MODE: "off",
       AUTH_RATE_LIMIT_ENABLED: "true",
       AUTH_PROXY_SECRET: authProxySecret,
       AUTH_IP_HASH_KEY: authIpHashKey,
@@ -261,7 +262,7 @@ try {
   const unconfiguredOrigin = `http://127.0.0.1:${unconfiguredPort}`;
   misconfiguredServer = spawn(process.execPath, [nextCli, "start", "-p", String(unconfiguredPort), "-H", "127.0.0.1"], {
     cwd,
-    env: { ...process.env, DATABASE_URL: runtimeTestUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: unconfiguredOrigin,
+    env: { ...process.env, DATABASE_URL: runtimeTestUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: unconfiguredOrigin, AUTH_VERIFICATION_MODE: "off",
       AUTH_RATE_LIMIT_ENABLED: "true", AUTH_PROXY_SECRET: "", AUTH_IP_HASH_KEY: authIpHashKey },
     stdio: "ignore",
   });

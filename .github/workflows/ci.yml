@@ -69,5 +69,7 @@ jobs:
         run: npm run test:caddy
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
+      - name: Email verification integration tests (local sink)
+        run: npm run test:email-verification
       - name: Dashboard browser integration tests
         run: npm run test:dashboard

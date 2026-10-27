@@ -46,7 +46,7 @@ try {
   const origin = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
     cwd,
-    env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin, OPENAI_BASE_URL: "https://api.openai.com/v1" },
+    env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin, AUTH_VERIFICATION_MODE: "off", OPENAI_BASE_URL: "https://api.openai.com/v1" },
     stdio: "ignore",
   });
   let ready = false;

@@ -84,7 +84,7 @@ try {
   const origin = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
     cwd,
-    env: { ...process.env, DATABASE_URL: testRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin, AUTH_RATE_LIMIT_ENABLED: "false",
+    env: { ...process.env, DATABASE_URL: testRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin, AUTH_VERIFICATION_MODE: "off", AUTH_RATE_LIMIT_ENABLED: "false",
       OPENAI_API_KEY: "test-only-key", OPENAI_BASE_URL: `http://127.0.0.1:${providerPort}/v1`, OPENAI_MODEL: "gpt-6-luna" },
     stdio: "ignore",
   });

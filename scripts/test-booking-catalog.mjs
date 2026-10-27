@@ -48,7 +48,7 @@ try {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
-    cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin, AUTH_RATE_LIMIT_ENABLED: "false", PUBLIC_BOOKING_ENABLED: "true", PUBLIC_BOOKING_PROXY_SECRET: bookingProxySecret, PUBLIC_BOOKING_IP_HASH_KEY: bookingIpHashKey }, stdio: "ignore",
+    cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin, AUTH_VERIFICATION_MODE: "off", AUTH_RATE_LIMIT_ENABLED: "false", PUBLIC_BOOKING_ENABLED: "true", PUBLIC_BOOKING_PROXY_SECRET: bookingProxySecret, PUBLIC_BOOKING_IP_HASH_KEY: bookingIpHashKey }, stdio: "ignore",
   });
   let ready = false;
   for (let attempt = 0; attempt < 60; attempt += 1) {

@@ -77,7 +77,7 @@ try {
   proxyOrigin = `http://127.0.0.1:${port}`;
   const sharedEnv = {
     ...process.env, DATABASE_URL: runtimeTestUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
-    BETTER_AUTH_URL: proxyOrigin, PUBLIC_BOOKING_ENABLED: "true", AUTH_RATE_LIMIT_ENABLED: "true",
+    BETTER_AUTH_URL: proxyOrigin, AUTH_VERIFICATION_MODE: "off", PUBLIC_BOOKING_ENABLED: "true", AUTH_RATE_LIMIT_ENABLED: "true",
     AUTH_PROXY_SECRET: authSecret, AUTH_IP_HASH_KEY: authHashKey,
     PUBLIC_BOOKING_PROXY_SECRET: bookingSecret, PUBLIC_BOOKING_IP_HASH_KEY: bookingHashKey,
     OMNIDESK_ORIGIN_SOCKET: socketPath,

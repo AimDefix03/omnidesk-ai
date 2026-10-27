@@ -15,6 +15,7 @@
     "db:test:migrations": "node --env-file-if-exists=.env scripts/test-migrations.mjs",
     "auth:spike": "node --env-file-if-exists=.env scripts/auth-spike.mjs",
     "test:identity": "node --env-file-if-exists=.env scripts/test-identity-api.mjs",
+    "test:email-verification": "node --env-file-if-exists=.env scripts/test-email-verification.mjs",
     "test:dashboard": "node --env-file-if-exists=.env scripts/test-dashboard-e2e.mjs",
     "test:ai": "node --env-file-if-exists=.env scripts/test-ai-core.mjs",
     "test:booking": "node --env-file-if-exists=.env scripts/test-booking-catalog.mjs",

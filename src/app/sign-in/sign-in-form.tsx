@@ -7,6 +7,9 @@ type AuthFailure = { code?: string; message?: string } | null;
 
 function failureMessage(mode: "sign-in" | "sign-up", status: number, failure: AuthFailure): string {
   if (status === 429) return "Troppi tentativi ravvicinati. Attendi qualche minuto e riprova.";
+  if (mode === "sign-in" && failure?.code === "EMAIL_NOT_VERIFIED") {
+    return "Verifica la tua email prima di accedere. Ti abbiamo inviato un nuovo link di verifica.";
+  }
   if (failure?.code === "VALIDATION_ERROR" && /email/i.test(failure.message ?? "")) {
     return "Inserisci un indirizzo email completo, per esempio nome@dominio.it.";
   }
@@ -22,11 +25,13 @@ export function SignInForm() {
   const [mode, setMode] = useState<"sign-in" | "sign-up">("sign-in");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setPending(true);
     setError("");
+    setNotice("");
     const data = new FormData(event.currentTarget);
     const email = String(data.get("email") ?? "").trim();
     const password = String(data.get("password") ?? "");
@@ -42,6 +47,14 @@ export function SignInForm() {
         setError(failureMessage(mode, response.status, failure));
         return;
       }
+      if (mode === "sign-up") {
+        const result = await response.json() as { token?: string | null };
+        if (result.token === null) {
+          setNotice("Account creato. Controlla la tua email e apri il link di verifica; poi torna qui per accedere.");
+          setMode("sign-in");
+          return;
+        }
+      }
       router.replace("/dashboard");
       router.refresh();
     } catch {
@@ -54,8 +67,8 @@ export function SignInForm() {
   return (
     <section className="auth-card" aria-labelledby="auth-title">
       <div className="auth-mode" role="group" aria-label="Tipo di accesso">
-        <button type="button" className={mode === "sign-in" ? "auth-mode-active" : ""} aria-pressed={mode === "sign-in"} onClick={() => { setMode("sign-in"); setError(""); }}>Accedi</button>
-        <button type="button" className={mode === "sign-up" ? "auth-mode-active" : ""} aria-pressed={mode === "sign-up"} onClick={() => { setMode("sign-up"); setError(""); }}>Crea account</button>
+        <button type="button" className={mode === "sign-in" ? "auth-mode-active" : ""} aria-pressed={mode === "sign-in"} onClick={() => { setMode("sign-in"); setError(""); setNotice(""); }}>Accedi</button>
+        <button type="button" className={mode === "sign-up" ? "auth-mode-active" : ""} aria-pressed={mode === "sign-up"} onClick={() => { setMode("sign-up"); setError(""); setNotice(""); }}>Crea account</button>
       </div>
       <h2 id="auth-title">{mode === "sign-in" ? "Bentornato" : "Inizia da qui"}</h2>
       <p className="muted">{mode === "sign-in" ? "Usa le credenziali del tuo account." : "Crea un account per configurare la prima organizzazione."}</p>
@@ -64,11 +77,12 @@ export function SignInForm() {
         <label>Email <input name="email" type="email" autoComplete="email" required />{mode === "sign-up" && <span className="field-hint">Usa un indirizzo completo, per esempio nome@dominio.it.</span>}</label>
         <label>Password <input name="password" type="password" autoComplete={mode === "sign-in" ? "current-password" : "new-password"} minLength={8} maxLength={128} required />{mode === "sign-up" && <span className="field-hint">Da 8 a 128 caratteri.</span>}</label>
         {error && <p className="form-error" role="alert">{error}</p>}
+        {notice && <p className="form-note" role="status">{notice}</p>}
         <button className="button button-primary button-wide" type="submit" disabled={pending}>
           {pending ? "Attendi…" : mode === "sign-in" ? "Accedi alla dashboard" : "Crea account"}
         </button>
       </form>
-      <p className="auth-note">Accesso in fase di sviluppo. La verifica email e gli inviti saranno aggiunti prima dell’uso pubblico.</p>
+      <p className="auth-note">Accesso in fase di sviluppo. La consegna email reale e gli inviti saranno verificati prima dell’uso pubblico.</p>
     </section>
   );
 }

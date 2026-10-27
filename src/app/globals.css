@@ -60,6 +60,7 @@ h3 { font-size: 1.1rem; line-height: 1.35; }
 .form-stack input, .create-org-form input, .tenant-switcher select { width: 100%; min-height: 2.75rem; padding: .65rem .8rem; border: 1px solid #a8b7cc; border-radius: .58rem; background: #fff; color: var(--text); }
 .form-stack input:hover, .create-org-form input:hover, .tenant-switcher select:hover { border-color: var(--primary); }
 .form-error { margin: .1rem 0; padding: .7rem .8rem; border-left: 3px solid var(--error); background: #fef2f2; color: #991b1b; line-height: 1.5; }
+.form-note { margin: .1rem 0; padding: .7rem .8rem; border-left: 3px solid var(--success); background: #ecfdf5; color: #065f46; line-height: 1.5; }
 .auth-note, .field-hint { color: var(--muted); font-size: .8rem; line-height: 1.5; }
 .auth-note { margin: 1.5rem 0 0; }
 
