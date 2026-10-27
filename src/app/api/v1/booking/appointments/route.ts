@@ -1,4 +1,5 @@
 import { createAppointment, listUpcomingAppointments, parseBooking } from "@/modules/booking/appointments";
+import { limitBookingMutation } from "@/modules/booking/user-limit";
 import { resolveActor } from "@/modules/identity/actor";
 import { assertSameOrigin, handleApi, readJsonObject } from "@/modules/identity/http";
 
@@ -12,6 +13,7 @@ export function POST(request: Request) {
   return handleApi(async () => {
     assertSameOrigin(request);
     const actor = await resolveActor(request);
+    await limitBookingMutation(actor);
     const input = parseBooking(await readJsonObject(request, ["serviceId", "staffId", "startsAt", "customer", "confirmed"]), request.headers.get("idempotency-key"));
     const result = await createAppointment(actor, input);
     return { status: result.replayed ? 200 : 201, body: result };

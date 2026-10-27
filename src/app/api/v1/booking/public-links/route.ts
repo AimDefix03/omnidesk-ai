@@ -1,4 +1,5 @@
 import { createPublicLink, listPublicLinks } from "@/modules/booking/public-links";
+import { limitBookingMutation } from "@/modules/booking/user-limit";
 import { resolveActor } from "@/modules/identity/actor";
 import { assertSameOrigin, handleApi } from "@/modules/identity/http";
 
@@ -11,6 +12,8 @@ export function GET(request: Request) {
 export function POST(request: Request) {
   return handleApi(async () => {
     assertSameOrigin(request);
-    return { status: 201, body: { link: await createPublicLink(await resolveActor(request)) } };
+    const actor = await resolveActor(request);
+    await limitBookingMutation(actor);
+    return { status: 201, body: { link: await createPublicLink(actor) } };
   });
 }

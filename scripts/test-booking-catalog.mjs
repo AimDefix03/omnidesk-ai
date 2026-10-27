@@ -337,7 +337,39 @@ try {
   assert(appointmentPage.status === 200 && (await appointmentPage.text()).includes("Cliente test"), "Owner appointment page missing confirmed booking");
   const deniedAppointmentPage = await api(`/dashboard/booking/appointments?org=${orgA}`, { cookie: bob.cookie });
   assert(!(await deniedAppointmentPage.text()).includes("Cliente test"), "Cross-tenant appointment page leaked customer data");
-  console.log("Booking integration: catalog, slots, appointment lifecycle, public link, email worker and tenant/role denial passed");
+
+  const bobCounterBefore = (await testDb.query("SELECT mutation_count FROM app.booking_user_limits WHERE user_id = $1", [bob.id])).rows[0].mutation_count;
+  await testDb.query("UPDATE app.booking_user_limits SET mutation_count = 59 WHERE user_id = $1", [alice.id]);
+  const limitRace = await Promise.all([1, 2].map(() => api("/api/v1/booking/services", { method: "POST", cookie: alice.cookie, org: orgA, body: { name: "" } })));
+  assert(limitRace.map((response) => response.status).sort().join(",") === "422,429", "Concurrent user limit did not admit exactly one mutation attempt");
+  const limitedMutationPaths = [
+    ["POST", "/api/v1/booking/services"], ["POST", "/api/v1/booking/staff"],
+    ["POST", assignmentPath], ["POST", hoursPath], ["DELETE", removePath],
+    ["POST", "/api/v1/booking/closures"], ["DELETE", `/api/v1/booking/closures/${closure.id}`],
+    ["POST", appointmentPath], ["PATCH", changePath],
+    ["POST", linkPath], ["DELETE", `${linkPath}/${link.id}`],
+  ];
+  for (const [method, path] of limitedMutationPaths) {
+    const response = await api(path, { method, cookie: alice.cookie, org: orgA });
+    assert(response.status === 429 && (await response.json()).code === "booking_user_rate_limited", `User limit bypassed on ${method} ${path}`);
+  }
+  assert((await api(catalogPath, { cookie: alice.cookie, org: orgA })).status === 200, "User mutation limit blocked a catalog read");
+  assert((await api("/api/v1/booking/services", { method: "POST", cookie: bob.cookie, org: orgA, body: { name: "Wrong" } })).status === 404, "Rate limit masked cross-tenant denial");
+  assert((await testDb.query("SELECT mutation_count FROM app.booking_user_limits WHERE user_id = $1", [bob.id])).rows[0].mutation_count === bobCounterBefore, "Cross-tenant request consumed another user's quota");
+  assert((await api("/api/v1/booking/services", { method: "POST", cookie: carol.cookie, org: orgA, body: { name: "Wrong" } })).status === 403, "Rate limit masked member denial");
+  const secondAliceOrg = await createOrg(alice.cookie, "Second booking organization");
+  assert((await api("/api/v1/booking/services", { method: "POST", cookie: alice.cookie, org: secondAliceOrg, body: { name: "Wrong" } })).status === 429, "User switched organizations to bypass booking limit");
+  await testDb.query("UPDATE app.booking_user_limits SET window_started_at = CURRENT_TIMESTAMP - INTERVAL '2 hours' WHERE user_id = $1", [alice.id]);
+  const afterUserReset = await api("/api/v1/booking/services", { method: "POST", cookie: alice.cookie, org: orgA, body: { name: "Dopo reset", durationMinutes: 30, priceCents: 1000 } });
+  assert(afterUserReset.status === 201, "Expired user limit window did not reset");
+  assert((await testDb.query("SELECT mutation_count FROM app.booking_user_limits WHERE user_id = $1", [alice.id])).rows[0].mutation_count === 1, "User limit reset did not start at one");
+  await testDb.query("UPDATE app.booking_user_limits SET window_started_at = CURRENT_TIMESTAMP - INTERVAL '49 hours' WHERE user_id = $1", [alice.id]);
+  const userPruned = spawnSync(process.execPath, [fileURLToPath(new URL("prune-booking-user-limits.mjs", import.meta.url))], {
+    cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString() }, stdio: "ignore",
+  });
+  assert(!userPruned.error && userPruned.status === 0, "User counter pruning failed");
+  assert((await testDb.query("SELECT count(*)::integer AS count FROM app.booking_user_limits WHERE user_id = $1", [alice.id])).rows[0].count === 0, "Expired user counter retained after pruning");
+  console.log("Booking integration: catalog, slots, appointment lifecycle, public link, rate limits, email worker and tenant/role denial passed");
 } finally {
   if (mockEmailServer) await new Promise((resolve) => mockEmailServer.close(resolve));
   if (server && server.exitCode === null) { server.kill("SIGTERM"); await Promise.race([new Promise((resolve) => server.once("exit", resolve)), delay(5000)]); }
