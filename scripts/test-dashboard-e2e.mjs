@@ -66,6 +66,7 @@ try {
       DATABASE_URL: testRuntimeUrl.toString(),
       BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
       BETTER_AUTH_URL: origin,
+      PUBLIC_BOOKING_ENABLED: "true",
     },
     stdio: "ignore",
   });
@@ -209,6 +210,34 @@ try {
   await page.getByRole("button", { name: "Conferma prenotazione" }).click();
   await page.getByRole("status").getByText("Appuntamento confermato nel database", { exact: false }).waitFor();
   await assertAccessible(page, "booking appointment confirmed mobile");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Annulla", exact: true }).click();
+  await page.getByRole("status").getByText("Appuntamento annullato nel database.").waitFor();
+  await page.getByRole("button", { name: "Crea link" }).click();
+  const publicUrl = await page.getByLabel("Conserva e condividi questo link").inputValue();
+  assert(publicUrl.startsWith(`${origin}/book/`), "Public booking link not shown");
+  const publicContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const publicPage = await publicContext.newPage();
+  await publicPage.goto(publicUrl);
+  await publicPage.getByRole("heading", { name: secondOrg.name }).waitFor();
+  await publicPage.locator('input[type="date"]').fill(monday);
+  await publicPage.getByRole("button", { name: "Cerca orari" }).click();
+  await publicPage.locator(".slot-button").first().click();
+  await publicPage.locator('input[name="name"]').fill("Cliente pubblico browser");
+  await publicPage.locator('input[name="contact"]').fill("public-browser@example.invalid");
+  await publicPage.locator('input[name="confirmed"]').check();
+  await publicPage.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await publicPage.getByRole("status").getByText("Prenotazione confermata", { exact: false }).waitFor();
+  await assertAccessible(publicPage, "public booking mobile");
+  const revokeResponse = page.waitForResponse((response) => response.request().method() === "DELETE" && response.url().includes("/api/v1/booking/public-links/"));
+  await page.getByRole("button", { name: "Revoca" }).click();
+  assert((await revokeResponse).status() === 200, "Link revocation API failed");
+  const activeLink = await testDb.query("SELECT count(*)::int AS count FROM app.public_booking_links WHERE organization_id = $1 AND revoked_at IS NULL", [secondOrg.id]);
+  assert(activeLink.rows[0].count === 0, "Link revocation did not reach the database");
+  const freshRevokedPage = await publicContext.newPage();
+  const freshResponse = await freshRevokedPage.goto(`${publicUrl}?check=revoked`);
+  assert(freshResponse.status() === 404, `Revoked public link still served: HTTP ${freshResponse.status()}`);
+  await publicContext.close();
 
   await page.goto(`${origin}/dashboard?org=${otherOrg.id}`);
   await page.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();

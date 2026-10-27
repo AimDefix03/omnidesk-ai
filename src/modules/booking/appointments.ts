@@ -9,11 +9,11 @@ import { isQuarterHour, parseInstant, withinWeeklyHours } from "./time";
 
 type AppointmentRow = {
   id: string; service_id: string; staff_id: string; starts_at: Date; ends_at: Date;
-  customer_name: string; customer_contact: string; status: "confirmed" | "cancelled";
+  customer_name: string; customer_contact: string; status: "confirmed" | "cancelled"; version: number;
 };
 
 function mapAppointment(row: AppointmentRow) {
-  return { id: row.id, serviceId: row.service_id, staffId: row.staff_id, startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString(), customerName: row.customer_name, customerContact: row.customer_contact, status: row.status };
+  return { id: row.id, serviceId: row.service_id, staffId: row.staff_id, startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString(), customerName: row.customer_name, customerContact: row.customer_contact, status: row.status, version: row.version };
 }
 
 function dbCode(error: unknown): string | undefined {
@@ -38,17 +38,28 @@ export function parseBooking(input: Record<string, unknown>, key: string | null)
   return { serviceId, staffId, startsAt, customerName, customerContact, idempotencyKey: key };
 }
 
-export async function createAppointment(actor: ActorContext, input: ReturnType<typeof parseBooking>) {
+export async function createAppointment(actor: ActorContext, input: ReturnType<typeof parseBooking>, publicTokenHash?: string) {
   requireRole(actor, ["owner", "admin"]);
   const fingerprint = createHash("sha256").update(JSON.stringify([input.serviceId, input.staffId, input.startsAt.toISOString(), input.customerName, input.customerContact])).digest("hex");
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    let publicLinkId: string | null = null;
     const membership = await client.query<{ role: string }>(
       "SELECT role FROM app.memberships WHERE organization_id = $1 AND user_id = $2 FOR SHARE",
       [actor.organizationId, actor.userId],
     );
     if (!membership.rows[0] || !["owner", "admin"].includes(membership.rows[0].role)) throw new ApiError(403, "forbidden", "Insufficient permissions");
+    if (publicTokenHash) {
+      const link = await client.query<{ id: string }>(
+        `SELECT id FROM app.public_booking_links
+          WHERE organization_id = $1 AND created_by_user_id = $2 AND token_hash = $3
+            AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP FOR SHARE`,
+        [actor.organizationId, actor.userId, publicTokenHash],
+      );
+      if (!link.rows[0]) throw new ApiError(404, "booking_link_not_found", "Booking link not found");
+      publicLinkId = link.rows[0].id;
+    }
     await client.query(
       `INSERT INTO app.booking_idempotency (organization_id, actor_user_id, idempotency_key, payload_hash)
        VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
@@ -62,7 +73,7 @@ export async function createAppointment(actor: ActorContext, input: ReturnType<t
     if (reservation.rows[0]?.payload_hash !== fingerprint) throw new ApiError(409, "idempotency_conflict", "Idempotency key was used for another booking");
     if (reservation.rows[0].appointment_id) {
       const existing = await client.query<AppointmentRow>(
-        `SELECT id, service_id, staff_id, starts_at, ends_at, customer_name, customer_contact, status
+        `SELECT id, service_id, staff_id, starts_at, ends_at, customer_name, customer_contact, status, version
            FROM app.appointments WHERE organization_id = $1 AND id = $2`,
         [actor.organizationId, reservation.rows[0].appointment_id],
       );
@@ -98,10 +109,10 @@ export async function createAppointment(actor: ActorContext, input: ReturnType<t
     if (closed.rows[0]) throw new ApiError(409, "slot_unavailable", "Staff is unavailable at this time");
     const result = await client.query<AppointmentRow>(
       `INSERT INTO app.appointments
-         (organization_id, service_id, staff_id, starts_at, ends_at, customer_name, customer_contact, created_by_user_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING id, service_id, staff_id, starts_at, ends_at, customer_name, customer_contact, status`,
-      [actor.organizationId, input.serviceId, input.staffId, input.startsAt, end, input.customerName, input.customerContact, actor.userId],
+         (organization_id, service_id, staff_id, starts_at, ends_at, customer_name, customer_contact, created_by_user_id, public_booking_link_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING id, service_id, staff_id, starts_at, ends_at, customer_name, customer_contact, status, version`,
+      [actor.organizationId, input.serviceId, input.staffId, input.startsAt, end, input.customerName, input.customerContact, actor.userId, publicLinkId],
     );
     const appointment = result.rows[0];
     await client.query(
@@ -128,7 +139,7 @@ export async function createAppointment(actor: ActorContext, input: ReturnType<t
 export async function listUpcomingAppointments(actor: ActorContext) {
   requireRole(actor, ["owner", "admin"]);
   const result = await getPool().query<AppointmentRow>(
-    `SELECT a.id, a.service_id, a.staff_id, a.starts_at, a.ends_at, a.customer_name, a.customer_contact, a.status
+    `SELECT a.id, a.service_id, a.staff_id, a.starts_at, a.ends_at, a.customer_name, a.customer_contact, a.status, a.version
        FROM app.appointments a JOIN app.memberships m ON m.organization_id = a.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
       WHERE a.organization_id = $1 AND a.starts_at >= CURRENT_TIMESTAMP - INTERVAL '1 day'
       ORDER BY a.starts_at, a.id LIMIT 200`,

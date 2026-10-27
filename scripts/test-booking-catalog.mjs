@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -20,6 +21,7 @@ const migrationCli = fileURLToPath(new URL("../node_modules/node-pg-migrate/bin/
 const nextCli = fileURLToPath(new URL("../node_modules/next/dist/bin/next", import.meta.url));
 let connected = false;
 let server;
+let mockEmailServer;
 
 function assert(condition, message) { if (!condition) throw new Error(message); }
 async function freePort() {
@@ -44,7 +46,7 @@ try {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
-    cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin }, stdio: "ignore",
+    cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin, PUBLIC_BOOKING_ENABLED: "true" }, stdio: "ignore",
   });
   let ready = false;
   for (let attempt = 0; attempt < 60; attempt += 1) {
@@ -218,12 +220,99 @@ try {
   await testDb.query("DROP TRIGGER reject_outbox_test ON app.outbox_events");
   await testDb.query("DROP FUNCTION app.reject_outbox_test()");
   assert((await api(appointmentPath, { method: "POST", cookie: alice.cookie, org: orgA, body: thirdBody, idempotencyKey: rollbackKey })).status === 201, "Retry after transaction rollback failed");
+  const thirdAppointment = (await api(appointmentPath, { cookie: alice.cookie, org: orgA }).then((response) => response.json())).appointments.find((item) => item.customerContact === "third@example.invalid");
+  assert(thirdAppointment?.version === 1, "New appointment version missing");
+  const fourthSlot = (await api(availabilityPath, { cookie: alice.cookie, org: orgA }).then((response) => response.json())).slots.find((item) => item.staffId === bookingStaff.id);
+  assert(fourthSlot, "Reschedule destination slot missing");
+  const changePath = `${appointmentPath}/${thirdAppointment.id}`;
+  const rescheduleBody = { action: "reschedule", expectedVersion: 1, startsAt: fourthSlot.startsAt };
+  assert((await api(changePath, { method: "PATCH", cookie: carol.cookie, org: orgA, body: rescheduleBody })).status === 403, "Member rescheduled appointment");
+  assert((await api(changePath, { method: "PATCH", cookie: bob.cookie, org: orgB, body: rescheduleBody })).status === 404, "Cross-tenant appointment rescheduled");
+  const rescheduled = await api(changePath, { method: "PATCH", cookie: alice.cookie, org: orgA, body: rescheduleBody });
+  assert(rescheduled.status === 200 && (await rescheduled.json()).appointment.version === 2, "Reschedule failed");
+  assert((await api(changePath, { method: "PATCH", cookie: alice.cookie, org: orgA, body: rescheduleBody })).status === 409, "Stale appointment version accepted");
+  const occupiedMove = await api(changePath, { method: "PATCH", cookie: alice.cookie, org: orgA, body: { action: "reschedule", expectedVersion: 2, startsAt: slot.startsAt } });
+  assert(occupiedMove.status === 409 && (await occupiedMove.json()).code === "slot_unavailable", "Reschedule onto occupied slot accepted");
+  assert((await api(availabilityPath, { cookie: alice.cookie, org: orgA }).then((response) => response.json())).slots.some((item) => item.staffId === bookingStaff.id && item.startsAt === thirdSlot.startsAt), "Old slot did not reopen after reschedule");
+  const cancelled = await api(changePath, { method: "PATCH", cookie: alice.cookie, org: orgA, body: { action: "cancel", expectedVersion: 2 } });
+  assert(cancelled.status === 200 && (await cancelled.json()).appointment.version === 3, "Cancellation failed");
+  const cancellationReplay = await api(changePath, { method: "PATCH", cookie: alice.cookie, org: orgA, body: { action: "cancel", expectedVersion: 2 } });
+  assert(cancellationReplay.status === 200 && (await cancellationReplay.json()).appointment.replayed === true, "Cancellation retry was not idempotent");
+  assert((await api(availabilityPath, { cookie: alice.cookie, org: orgA }).then((response) => response.json())).slots.some((item) => item.staffId === bookingStaff.id && item.startsAt === fourthSlot.startsAt), "Cancelled slot did not reopen");
+  const lifecycleEvents = await testDb.query("SELECT event_type, appointment_version FROM app.outbox_events WHERE organization_id = $1 AND appointment_id = $2 ORDER BY appointment_version", [orgA, thirdAppointment.id]);
+  assert(lifecycleEvents.rows.map((row) => `${row.event_type}:${row.appointment_version}`).join(",") === "appointment.created:1,appointment.rescheduled:2,appointment.cancelled:3", "Lifecycle outbox events missing or duplicated");
+
+  const linkPath = "/api/v1/booking/public-links";
+  assert((await api(linkPath, { method: "POST", cookie: carol.cookie, org: orgA })).status === 403, "Member created public link");
+  assert((await api(linkPath, { method: "POST", cookie: bob.cookie, org: orgA })).status === 404, "Cross-tenant public link created");
+  const linkResponse = await api(linkPath, { method: "POST", cookie: alice.cookie, org: orgA });
+  assert(linkResponse.status === 201, "Public link creation failed");
+  const link = (await linkResponse.json()).link;
+  assert(link.token.length === 43, "Public token entropy incorrect");
+  const linkList = await api(linkPath, { cookie: alice.cookie, org: orgA }).then((response) => response.json());
+  assert(linkList.links.length === 1 && !JSON.stringify(linkList).includes(link.token), "Public token exposed by list API");
+  const publicPage = await api(`/book/${link.token}`);
+  const publicHtml = await publicPage.text();
+  assert(publicPage.status === 200 && publicHtml.includes("Booking A") && !publicHtml.includes("Cliente test"), "Public page failed or leaked customer data");
+  const publicAvailability = `/api/v1/public/booking/${link.token}/availability?serviceId=${service.id}&day=${localDay}`;
+  assert((await api(publicAvailability)).status === 200, "Public availability denied");
+  const publicSlot = (await api(publicAvailability).then((response) => response.json())).slots.find((item) => item.staffId === bookingStaff.id);
+  assert(publicSlot, "Public slot missing");
+  const publicBookingPath = `/api/v1/public/booking/${link.token}/appointments`;
+  const publicBody = { ...bookingBody, startsAt: publicSlot.startsAt, customer: { name: "Cliente pubblico", contact: "public@example.invalid" } };
+  assert((await api(publicBookingPath, { method: "POST", body: { ...publicBody, customer: { ...publicBody.customer, contact: "12345" } }, idempotencyKey: randomUUID() })).status === 422, "Public booking accepted a non-email contact");
+  assert((await api(`/api/v1/public/booking/${randomBytes(32).toString("base64url")}/availability?serviceId=${service.id}&day=${localDay}`)).status === 404, "Unknown public token accepted");
+  assert((await api(publicBookingPath, { method: "POST", body: { ...publicBody, serviceId: otherService.id }, idempotencyKey: randomUUID() })).status === 409, "Public link booked another tenant service");
+  assert((await fetch(`${origin}${publicBookingPath}`, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": randomUUID() }, body: JSON.stringify(publicBody) })).status === 403, "Public booking without Origin accepted");
+  const publicBooking = await api(publicBookingPath, { method: "POST", body: publicBody, idempotencyKey: randomUUID() });
+  assert(publicBooking.status === 201, `Public booking failed: ${publicBooking.status}`);
+  const publicAppointment = (await publicBooking.json()).appointment;
+  const publicProvenance = await testDb.query("SELECT public_booking_link_id FROM app.appointments WHERE organization_id = $1 AND id = $2", [orgA, publicAppointment.id]);
+  assert(publicProvenance.rows[0]?.public_booking_link_id === link.id, "Public booking provenance missing");
+  await testDb.query("UPDATE app.public_booking_links SET request_count = 199 WHERE id = $1", [link.id]);
+  assert((await api(publicAvailability)).status === 200, "Public link request below limit rejected");
+  assert((await api(publicAvailability)).status === 429, "Public link request limit not enforced");
+  assert((await api(`${linkPath}/${link.id}`, { method: "DELETE", cookie: bob.cookie, org: orgB })).status === 404, "Cross-tenant link revoked");
+  assert((await api(`${linkPath}/${link.id}`, { method: "DELETE", cookie: alice.cookie, org: orgA })).status === 200, "Link revocation failed");
+  await testDb.query("UPDATE app.public_booking_links SET request_count = 0 WHERE id = $1", [link.id]);
+  assert((await api(publicAvailability)).status === 404, "Revoked public link remained usable");
+
+  let failFirstEmail = true;
+  const deliveries = [];
+  mockEmailServer = createHttpServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    deliveries.push({ key: request.headers["idempotency-key"], body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+    response.writeHead(failFirstEmail ? 503 : 200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ id: randomUUID() }));
+    failFirstEmail = false;
+  });
+  const emailPort = await freePort();
+  await new Promise((resolve) => mockEmailServer.listen(emailPort, "127.0.0.1", resolve));
+  async function runWorker() {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("notification-worker.mjs", import.meta.url))], {
+      cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RESEND_API_KEY: "test-key-not-real", RESEND_FROM_EMAIL: "test@example.invalid", RESEND_API_URL: `http://127.0.0.1:${emailPort}/emails` }, stdio: "ignore",
+    });
+    const code = await Promise.race([new Promise((resolve) => child.once("exit", resolve)), delay(15000).then(() => { child.kill("SIGKILL"); return -1; })]);
+    assert(code === 0, `Email worker failed: ${code}`);
+  }
+  await runWorker();
+  const firstDelivery = await testDb.query("SELECT status, count(*)::int AS count FROM app.outbox_events WHERE organization_id = $1 GROUP BY status", [orgA]);
+  assert(firstDelivery.rows.some((row) => row.status === "pending") && firstDelivery.rows.some((row) => row.status === "succeeded") && firstDelivery.rows.some((row) => row.status === "skipped"), "Worker retry/supersession states incorrect");
+  await testDb.query("UPDATE app.outbox_events SET next_attempt_at = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE organization_id = $1 AND status = 'pending'", [orgA]);
+  await runWorker();
+  const remainingEvents = await testDb.query("SELECT count(*)::int AS count FROM app.outbox_events WHERE organization_id = $1 AND status IN ('pending', 'processing')", [orgA]);
+  assert(remainingEvents.rows[0].count === 0 && deliveries.length >= 2, "Worker did not settle retryable events");
+  assert(deliveries.every((item) => typeof item.key === "string" && item.body.to.length === 1), "Worker sent email without stable idempotency key or recipient");
+  await new Promise((resolve) => mockEmailServer.close(resolve));
+  mockEmailServer = null;
   const appointmentPage = await api(`/dashboard/booking/appointments?org=${orgA}`, { cookie: alice.cookie });
   assert(appointmentPage.status === 200 && (await appointmentPage.text()).includes("Cliente test"), "Owner appointment page missing confirmed booking");
   const deniedAppointmentPage = await api(`/dashboard/booking/appointments?org=${orgA}`, { cookie: bob.cookie });
   assert(!(await deniedAppointmentPage.text()).includes("Cliente test"), "Cross-tenant appointment page leaked customer data");
-  console.log("Booking integration: catalog, local-day slots, closures, concurrent booking, idempotency, outbox and tenant/role denial passed");
+  console.log("Booking integration: catalog, slots, appointment lifecycle, public link, email worker and tenant/role denial passed");
 } finally {
+  if (mockEmailServer) await new Promise((resolve) => mockEmailServer.close(resolve));
   if (server && server.exitCode === null) { server.kill("SIGTERM"); await Promise.race([new Promise((resolve) => server.once("exit", resolve)), delay(5000)]); }
   await runtimeDb.end().catch(() => undefined);
   await testDb.end().catch(() => undefined);

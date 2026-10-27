@@ -172,6 +172,17 @@ h3 { font-size: 1.1rem; line-height: 1.35; }
 .operational-list li { display: flex; align-items: start; justify-content: space-between; gap: 1rem; padding: .85rem 0; border-bottom: 1px solid var(--border); }
 .operational-list li div { display: grid; gap: .35rem; min-width: 0; }
 .operational-list li span { color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
+.management-extras { margin-top: 1rem; }
+.appointment-list-actions { display: flex !important; flex-direction: row; gap: .65rem; flex-shrink: 0; }
+.public-link-result { margin-top: 1rem; overflow-wrap: anywhere; }
+.public-link-result label { display: grid; gap: .4rem; font-weight: 700; }
+.public-link-result input { width: 100%; padding: .7rem; border: 1px solid var(--border); border-radius: .5rem; }
+.public-booking-page { min-height: 100vh; padding: clamp(1rem, 5vw, 4rem); background: var(--background); }
+.public-booking-shell { width: min(100%, 46rem); margin: 0 auto; padding: clamp(1.3rem, 4vw, 2.5rem); border: 1px solid var(--border); border-radius: .9rem; background: #fff; }
+.public-booking-shell h1 { margin-bottom: .5rem; }
+.public-booking-content { margin-top: 2rem; }
+.public-booking-content .form-stack select, .public-booking-content .form-stack input:not([type="checkbox"]) { width: 100%; min-height: 2.75rem; padding: .65rem .8rem; border: 1px solid #a8b7cc; border-radius: .58rem; background: #fff; color: var(--text); }
+.public-booking-content .form-stack .button { justify-self: start; }
 
 @media (max-width: 860px) {
   .dashboard-frame { grid-template-columns: 1fr; }

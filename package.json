@@ -17,7 +17,9 @@
     "test:identity": "node --env-file-if-exists=.env scripts/test-identity-api.mjs",
     "test:dashboard": "node --env-file-if-exists=.env scripts/test-dashboard-e2e.mjs",
     "test:ai": "node --env-file-if-exists=.env scripts/test-ai-core.mjs",
-    "test:booking": "node --env-file-if-exists=.env scripts/test-booking-catalog.mjs"
+    "test:booking": "node --env-file-if-exists=.env scripts/test-booking-catalog.mjs",
+    "notifications:once": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/notification-worker.mjs",
+    "notifications:worker": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/notification-worker.mjs --loop"
   },
   "dependencies": {
     "better-auth": "^1.7.13",
