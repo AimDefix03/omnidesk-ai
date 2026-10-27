@@ -13,6 +13,7 @@ const authSecret = randomBytes(32).toString("hex");
 const bookingSecret = randomBytes(32).toString("hex");
 const token = randomBytes(24).toString("hex");
 const caddyfile = new URL("../ops/Caddyfile.example", import.meta.url).pathname;
+const startScript = new URL("../ops/start-caddy.sh", import.meta.url).pathname;
 
 async function docker(...args) {
   const { stdout, stderr } = await exec("docker", args, { timeout: 60_000 });
@@ -44,19 +45,52 @@ const server = http.createServer((req, res) => {
 server.listen(socket, () => fs.chmodSync(socket, 0o600));
 `;
 
+async function checkPreflight(environment, shouldPass) {
+  const args = ["run", "--rm", "--entrypoint", "/bin/sh",
+    "-v", `${startScript}:/etc/caddy/start-caddy.sh:ro`];
+  for (const [key, value] of Object.entries(environment)) args.push("-e", `${key}=${value}`);
+  args.push("caddy:2.10.2-alpine", "/etc/caddy/start-caddy.sh", "--check");
+  try {
+    await docker(...args);
+    assert(shouldPass, "Preflight accepted invalid configuration");
+  } catch (error) {
+    if (shouldPass) throw error;
+    assert.equal(error.code, 78);
+    const output = `${error.stdout ?? ""}${error.stderr ?? ""}`;
+    assert(output.includes("Caddy preflight failed"));
+    assert(!output.includes(authSecret) && !output.includes(bookingSecret), "Preflight leaked a secret");
+  }
+}
+
 try {
+  const validEnvironment = {
+    OMNIDESK_SITE_ADDRESS: ":8080",
+    AUTH_PROXY_SECRET: authSecret,
+    PUBLIC_BOOKING_PROXY_SECRET: bookingSecret,
+  };
+  await checkPreflight(validEnvironment, true);
+  await checkPreflight({ ...validEnvironment, AUTH_PROXY_SECRET: "" }, false);
+  await checkPreflight({ ...validEnvironment, AUTH_PROXY_SECRET: "a".repeat(63) }, false);
+  await checkPreflight({ ...validEnvironment, AUTH_PROXY_SECRET: `${"a".repeat(63)}z` }, false);
+  await checkPreflight({ ...validEnvironment, PUBLIC_BOOKING_PROXY_SECRET: "" }, false);
+  await checkPreflight({ ...validEnvironment, PUBLIC_BOOKING_PROXY_SECRET: "b".repeat(63) }, false);
+  await checkPreflight({ ...validEnvironment, PUBLIC_BOOKING_PROXY_SECRET: authSecret }, false);
+  await checkPreflight({ ...validEnvironment, OMNIDESK_SITE_ADDRESS: "" }, false);
+  await checkPreflight({ ...validEnvironment, OMNIDESK_SITE_ADDRESS: "example.com\nrespond bad" }, false);
+
   await docker("volume", "create", volume);
   await docker("run", "-d", "--name", origin, "-v", `${volume}:/run/omnidesk`,
     "node:24-alpine", "node", "-e", originCode);
   await waitFor(async () => (await docker("exec", origin, "node", "-e",
     "process.exit(require('node:fs').existsSync('/run/omnidesk/origin.sock') ? 0 : 1)")) === "", "origin socket");
 
-  await docker("run", "-d", "--name", proxy, "--user", "0:0",
+  await docker("run", "-d", "--name", proxy, "--user", "0:0", "--entrypoint", "/bin/sh",
     "-p", "127.0.0.1::8080", "-v", `${volume}:/run/omnidesk`,
     "-v", `${caddyfile}:/etc/caddy/Caddyfile:ro`,
+    "-v", `${startScript}:/etc/caddy/start-caddy.sh:ro`,
     "-e", "OMNIDESK_SITE_ADDRESS=:8080", "-e", `AUTH_PROXY_SECRET=${authSecret}`,
     "-e", `PUBLIC_BOOKING_PROXY_SECRET=${bookingSecret}`,
-    "caddy:2.10.2-alpine");
+    "caddy:2.10.2-alpine", "/etc/caddy/start-caddy.sh");
   const mappedPort = await docker("port", proxy, "8080/tcp");
   const port = Number(mappedPort.match(/:(\d+)$/)?.[1]);
   assert(Number.isInteger(port) && port > 0, `Invalid mapped port: ${mappedPort}`);
@@ -102,7 +136,7 @@ try {
   assert(!logs.includes(token), "Caddy log contains a booking token");
   assert(!logs.includes(authSecret) && !logs.includes(bookingSecret), "Caddy log contains a proxy secret");
   assert(!logs.includes("198.51.100.99"), "Caddy log contains a spoofed IP");
-  console.log("Caddy proxy passed: Unix socket, header replacement, booking headers and redacted access logs");
+  console.log("Caddy proxy passed: preflight, Unix socket, header replacement, booking headers and redacted logs");
 } finally {
   await docker("rm", "-f", proxy, origin).catch(() => undefined);
   await docker("volume", "rm", volume).catch(() => undefined);
