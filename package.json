@@ -18,6 +18,7 @@
     "test:dashboard": "node --env-file-if-exists=.env scripts/test-dashboard-e2e.mjs",
     "test:ai": "node --env-file-if-exists=.env scripts/test-ai-core.mjs",
     "test:booking": "node --env-file-if-exists=.env scripts/test-booking-catalog.mjs",
+    "booking:prune-ip": "node --env-file-if-exists=.env scripts/prune-public-booking-ip-limits.mjs",
     "notifications:once": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/notification-worker.mjs",
     "notifications:worker": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/notification-worker.mjs --loop"
   },

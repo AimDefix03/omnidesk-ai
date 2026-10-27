@@ -1,6 +1,8 @@
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 
 import { listCatalog } from "@/modules/booking/catalog";
+import { limitPublicBookingIp } from "@/modules/booking/public-ip-limit";
 import { resolvePublicLink } from "@/modules/booking/public-links";
 
 import { PublicBookingPanel } from "./public-booking-panel";
@@ -11,7 +13,10 @@ export const metadata = { title: "Prenota un appuntamento · OmniDesk AI", robot
 export default async function PublicBookingPage({ params }: { params: Promise<{ token: string }> }) {
   const token = (await params).token;
   let actor;
-  try { ({ actor } = await resolvePublicLink(token)); } catch { notFound(); }
+  try {
+    await limitPublicBookingIp(await headers());
+    ({ actor } = await resolvePublicLink(token));
+  } catch { notFound(); }
   const catalog = await listCatalog(actor);
   return <main className="public-booking-page">
     <div className="public-booking-shell">

@@ -19,6 +19,8 @@ const runtimeDb = new pg.Client({ connectionString: isolatedRuntimeUrl.toString(
 const cwd = fileURLToPath(new URL("..", import.meta.url));
 const migrationCli = fileURLToPath(new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url));
 const nextCli = fileURLToPath(new URL("../node_modules/next/dist/bin/next", import.meta.url));
+const bookingProxySecret = randomBytes(32).toString("hex");
+const bookingIpHashKey = randomBytes(32).toString("hex");
 let connected = false;
 let server;
 let mockEmailServer;
@@ -46,7 +48,7 @@ try {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
-    cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin, PUBLIC_BOOKING_ENABLED: "true" }, stdio: "ignore",
+    cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin, PUBLIC_BOOKING_ENABLED: "true", PUBLIC_BOOKING_PROXY_SECRET: bookingProxySecret, PUBLIC_BOOKING_IP_HASH_KEY: bookingIpHashKey }, stdio: "ignore",
   });
   let ready = false;
   for (let attempt = 0; attempt < 60; attempt += 1) {
@@ -56,7 +58,7 @@ try {
   }
   assert(ready, "Next.js did not become ready");
   const api = (path, { method = "GET", cookie, org, body, idempotencyKey } = {}) => fetch(`${origin}${path}`, {
-    method, headers: { ...(cookie ? { cookie } : {}), ...(org ? { "x-organization-id": org } : {}), ...(body ? { "content-type": "application/json" } : {}), ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}), ...(method === "GET" ? {} : { origin }) },
+    method, headers: { "x-booking-proxy-secret": bookingProxySecret, "x-booking-client-ip": "203.0.113.12", ...(cookie ? { cookie } : {}), ...(org ? { "x-organization-id": org } : {}), ...(body ? { "content-type": "application/json" } : {}), ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}), ...(method === "GET" ? {} : { origin }) },
     body: body ? JSON.stringify(body) : undefined,
   });
   async function signUp(name) {
@@ -255,11 +257,30 @@ try {
   const publicHtml = await publicPage.text();
   assert(publicPage.status === 200 && publicHtml.includes("Booking A") && !publicHtml.includes("Cliente test"), "Public page failed or leaked customer data");
   const publicAvailability = `/api/v1/public/booking/${link.token}/availability?serviceId=${service.id}&day=${localDay}`;
+  assert((await fetch(`${origin}${publicAvailability}`, { headers: { "x-forwarded-for": "203.0.113.99" } })).status === 403, "Spoofed forwarding header bypassed proxy guard");
+  assert((await fetch(`${origin}${publicAvailability}`, { headers: { "x-booking-proxy-secret": bookingProxySecret, "x-booking-client-ip": "203.0.113.12, 203.0.113.99" } })).status === 403, "Non-canonical client IP accepted");
   assert((await api(publicAvailability)).status === 200, "Public availability denied");
+  const ipLimits = await testDb.query("SELECT ip_hash, request_count FROM app.public_booking_ip_limits");
+  assert(ipLimits.rows.length === 1 && /^[a-f0-9]{64}$/.test(ipLimits.rows[0].ip_hash), "Public client IP was not stored as a hash");
+  for (const clientIp of ["2001:0db8:0:0:0:0:0:1", "2001:db8::1"]) {
+    assert((await fetch(`${origin}${publicAvailability}`, { headers: { "x-booking-proxy-secret": bookingProxySecret, "x-booking-client-ip": clientIp } })).status === 200, "Canonical IPv6 request denied");
+  }
+  const ipv6Limit = await testDb.query("SELECT request_count FROM app.public_booking_ip_limits WHERE ip_hash <> $1", [ipLimits.rows[0].ip_hash]);
+  assert(ipv6Limit.rows.length === 1 && ipv6Limit.rows[0].request_count === 2, "Equivalent IPv6 addresses bypassed the shared IP limit");
+  await testDb.query("UPDATE app.public_booking_ip_limits SET request_count = 99");
+  const ipRace = await Promise.all([api(publicAvailability), api(publicAvailability)]);
+  assert(ipRace.map((response) => response.status).sort().join(",") === "200,429", "Concurrent IP limit did not admit exactly one request");
+  await testDb.query("UPDATE app.public_booking_ip_limits SET request_count = 100, booking_count = 10, window_started_at = CURRENT_TIMESTAMP - INTERVAL '2 hours'");
+  assert((await api(publicAvailability)).status === 200, "Expired IP limit window did not reset");
   const publicSlot = (await api(publicAvailability).then((response) => response.json())).slots.find((item) => item.staffId === bookingStaff.id);
   assert(publicSlot, "Public slot missing");
   const publicBookingPath = `/api/v1/public/booking/${link.token}/appointments`;
   const publicBody = { ...bookingBody, startsAt: publicSlot.startsAt, customer: { name: "Cliente pubblico", contact: "public@example.invalid" } };
+  await testDb.query("UPDATE app.public_booking_ip_limits SET booking_count = 9");
+  assert((await api(publicBookingPath, { method: "POST", body: { ...publicBody, customer: { ...publicBody.customer, contact: "12345" } }, idempotencyKey: randomUUID() })).status === 422, "IP booking attempt below limit rejected");
+  const ipBookingDenied = await api(publicBookingPath, { method: "POST", body: publicBody, idempotencyKey: randomUUID() });
+  assert(ipBookingDenied.status === 429 && (await ipBookingDenied.json()).code === "booking_ip_rate_limited", "IP booking attempt limit not enforced");
+  await testDb.query("UPDATE app.public_booking_ip_limits SET booking_count = 0");
   assert((await api(publicBookingPath, { method: "POST", body: { ...publicBody, customer: { ...publicBody.customer, contact: "12345" } }, idempotencyKey: randomUUID() })).status === 422, "Public booking accepted a non-email contact");
   assert((await api(`/api/v1/public/booking/${randomBytes(32).toString("base64url")}/availability?serviceId=${service.id}&day=${localDay}`)).status === 404, "Unknown public token accepted");
   assert((await api(publicBookingPath, { method: "POST", body: { ...publicBody, serviceId: otherService.id }, idempotencyKey: randomUUID() })).status === 409, "Public link booked another tenant service");
@@ -276,6 +297,12 @@ try {
   assert((await api(`${linkPath}/${link.id}`, { method: "DELETE", cookie: alice.cookie, org: orgA })).status === 200, "Link revocation failed");
   await testDb.query("UPDATE app.public_booking_links SET request_count = 0 WHERE id = $1", [link.id]);
   assert((await api(publicAvailability)).status === 404, "Revoked public link remained usable");
+  await testDb.query("UPDATE app.public_booking_ip_limits SET window_started_at = CURRENT_TIMESTAMP - INTERVAL '49 hours'");
+  const pruned = spawnSync(process.execPath, [fileURLToPath(new URL("prune-public-booking-ip-limits.mjs", import.meta.url))], {
+    cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString() }, stdio: "ignore",
+  });
+  assert(!pruned.error && pruned.status === 0, "IP counter pruning failed");
+  assert((await testDb.query("SELECT count(*)::integer AS count FROM app.public_booking_ip_limits")).rows[0].count === 0, "Expired IP hash retained after pruning");
 
   let failFirstEmail = true;
   const deliveries = [];

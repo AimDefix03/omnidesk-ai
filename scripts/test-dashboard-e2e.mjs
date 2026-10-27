@@ -21,6 +21,8 @@ const testDb = new pg.Client({ connectionString: testAdminUrl.toString() });
 const cwd = fileURLToPath(new URL("..", import.meta.url));
 const migrationCli = fileURLToPath(new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url));
 const nextCli = fileURLToPath(new URL("../node_modules/next/dist/bin/next", import.meta.url));
+const bookingProxySecret = randomBytes(32).toString("hex");
+const bookingIpHashKey = randomBytes(32).toString("hex");
 let adminConnected = false;
 let server;
 let browser;
@@ -67,6 +69,8 @@ try {
       BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
       BETTER_AUTH_URL: origin,
       PUBLIC_BOOKING_ENABLED: "true",
+      PUBLIC_BOOKING_PROXY_SECRET: bookingProxySecret,
+      PUBLIC_BOOKING_IP_HASH_KEY: bookingIpHashKey,
     },
     stdio: "ignore",
   });
@@ -216,7 +220,7 @@ try {
   await page.getByRole("button", { name: "Crea link" }).click();
   const publicUrl = await page.getByLabel("Conserva e condividi questo link").inputValue();
   assert(publicUrl.startsWith(`${origin}/book/`), "Public booking link not shown");
-  const publicContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const publicContext = await browser.newContext({ viewport: { width: 390, height: 844 }, extraHTTPHeaders: { "x-booking-proxy-secret": bookingProxySecret, "x-booking-client-ip": "203.0.113.24" } });
   const publicPage = await publicContext.newPage();
   await publicPage.goto(publicUrl);
   await publicPage.getByRole("heading", { name: secondOrg.name }).waitFor();
