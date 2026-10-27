@@ -21,6 +21,7 @@
     "booking:prune-ip": "node --env-file-if-exists=.env scripts/prune-public-booking-ip-limits.mjs",
     "booking:prune-users": "node --env-file-if-exists=.env scripts/prune-booking-user-limits.mjs",
     "app:prune-users": "node --env-file-if-exists=.env scripts/prune-app-user-limits.mjs",
+    "auth:prune-ip": "node --env-file-if-exists=.env scripts/prune-auth-ip-limits.mjs",
     "notifications:once": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/notification-worker.mjs",
     "notifications:worker": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/notification-worker.mjs --loop"
   },

@@ -19,8 +19,11 @@ const testDb = new pg.Client({ connectionString: testUrl.toString() });
 const migrationCli = fileURLToPath(new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url));
 const nextCli = fileURLToPath(new URL("../node_modules/next/dist/bin/next", import.meta.url));
 const cwd = fileURLToPath(new URL("..", import.meta.url));
+const authProxySecret = randomBytes(32).toString("hex");
+const authIpHashKey = randomBytes(32).toString("hex");
 let adminConnected = false;
 let server;
+let misconfiguredServer;
 
 function expectStatus(response, status, label) {
   if (response.status !== status) {
@@ -59,6 +62,9 @@ try {
       DATABASE_URL: runtimeTestUrl.toString(),
       BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
       BETTER_AUTH_URL: origin,
+      AUTH_RATE_LIMIT_ENABLED: "true",
+      AUTH_PROXY_SECRET: authProxySecret,
+      AUTH_IP_HASH_KEY: authIpHashKey,
     },
     stdio: "ignore",
   });
@@ -79,12 +85,17 @@ try {
   }
   if (!ready) throw new Error("Next.js server did not become ready");
 
-  async function api(path, { method = "GET", cookie, organizationId, body, requestOrigin = origin } = {}) {
+  async function api(path, { method = "GET", cookie, organizationId, body, requestOrigin = origin, proxySecret = authProxySecret, clientIp = "203.0.113.10", forwardedFor } = {}) {
     const headers = {};
     if (cookie) headers.cookie = cookie;
     if (organizationId) headers["x-organization-id"] = organizationId;
     if (body !== undefined) headers["content-type"] = "application/json";
     if (method !== "GET" && requestOrigin) headers.origin = requestOrigin;
+    if (path.startsWith("/api/auth/")) {
+      if (proxySecret) headers["x-auth-proxy-secret"] = proxySecret;
+      if (clientIp) headers["x-auth-client-ip"] = clientIp;
+      if (forwardedFor) headers["x-forwarded-for"] = forwardedFor;
+    }
     return fetch(`${origin}${path}`, {
       method,
       headers,
@@ -95,15 +106,16 @@ try {
 
   async function signUp(label) {
     const email = `${label}-${randomBytes(6).toString("hex")}@example.invalid`;
+    const password = randomBytes(24).toString("base64url");
     const response = await api("/api/auth/sign-up/email", {
       method: "POST",
-      body: { email, password: randomBytes(24).toString("base64url"), name: label },
+      body: { email, password, name: label },
     });
     expectStatus(response, 200, `${label} sign-up`);
     const body = await response.json();
     const cookie = response.headers.getSetCookie().map((part) => part.split(";", 1)[0]).join("; ");
     if (!cookie || !body.user?.id) throw new Error(`${label} sign-up omitted user or cookie`);
-    return { id: body.user.id, cookie };
+    return { id: body.user.id, cookie, email, password };
   }
 
   expectStatus(await api("/api/v1/organizations"), 401, "anonymous list");
@@ -189,8 +201,92 @@ try {
   await testDb.query("DELETE FROM app.memberships WHERE organization_id = $1 AND user_id = $2", [orgA.id, carol.id]);
   expectStatus(await api("/api/v1/organizations/current", { cookie: carol.cookie, organizationId: orgA.id }), 404, "revoked membership denied");
 
-  console.log("Identity HTTP integration: two-tenant allow/deny, roles, origin and revocation passed");
+  const authPath = "/api/auth/sign-in/email";
+  const badPassword = { email: alice.email, password: "wrong-password" };
+  const missingProxy = await api(authPath, { method: "POST", body: badPassword, proxySecret: "" });
+  expectStatus(missingProxy, 403, "missing trusted proxy");
+  if ((await missingProxy.json()).code !== "untrusted_auth_proxy") throw new Error("Missing proxy error code changed");
+  expectStatus(await api(authPath, { method: "POST", body: badPassword, proxySecret: "invalid" }), 403, "spoofed proxy secret");
+  expectStatus(await api(authPath, { method: "POST", body: badPassword, clientIp: "not-an-ip" }), 403, "invalid trusted IP");
+  const invalidIpCount = await testDb.query("SELECT count(*)::int AS count FROM app.auth_ip_limits WHERE action = 'sign-in'");
+  if (invalidIpCount.rows[0].count !== 0) throw new Error("Untrusted auth request consumed quota");
+
+  const signupHash = (await testDb.query("SELECT ip_hash FROM app.auth_ip_limits WHERE action = 'sign-up'" )).rows[0]?.ip_hash;
+  if (!signupHash || signupHash === "203.0.113.10") throw new Error("Sign-up counter did not hash client IP");
+  await testDb.query("UPDATE app.auth_ip_limits SET attempt_count = 9 WHERE ip_hash = $1 AND action = 'sign-up'", [signupHash]);
+  const signupRace = await Promise.all([
+    api("/api/auth/sign-up/email", { method: "POST", body: { name: "invalid" } }),
+    api("/api/auth/sign-up/email", { method: "POST", body: { name: "invalid" } }),
+  ]);
+  if (signupRace.filter((response) => response.status === 429).length !== 1 || signupRace.filter((response) => response.status !== 429).length !== 1) throw new Error("Concurrent sign-ups bypassed IP limit");
+  const blockedSignup = await api("/api/auth/sign-up/email", { method: "POST", body: { name: "blocked" }, forwardedFor: "198.51.100.99" });
+  expectStatus(blockedSignup, 429, "spoofed forwarding header bypassed sign-up limit");
+  if ((await blockedSignup.json()).code !== "auth_ip_rate_limited") throw new Error("Sign-up limit error code changed");
+  const otherIpSignup = await api("/api/auth/sign-up/email", { method: "POST", body: { name: "invalid" }, clientIp: "203.0.113.11" });
+  if (otherIpSignup.status === 429) throw new Error("Sign-up quota leaked across client IPs");
+
+  await testDb.query("UPDATE app.auth_ip_limits SET window_started_at = CURRENT_TIMESTAMP - INTERVAL '2 hours' WHERE ip_hash = $1 AND action = 'sign-up'", [signupHash]);
+  const afterReset = await api("/api/auth/sign-up/email", { method: "POST", body: { name: "invalid" } });
+  if (afterReset.status === 429) throw new Error("Sign-up window did not reset");
+  const resetCount = await testDb.query("SELECT attempt_count FROM app.auth_ip_limits WHERE ip_hash = $1 AND action = 'sign-up'", [signupHash]);
+  if (resetCount.rows[0]?.attempt_count !== 1) throw new Error("Sign-up reset count is incorrect");
+
+  const beforeIpv6 = (await testDb.query("SELECT count(*)::int AS count FROM app.auth_ip_limits WHERE action = 'sign-in'")).rows[0].count;
+  for (const clientIp of ["2001:0db8:0:0:0:0:0:1", "2001:db8::1"]) {
+    const response = await api(authPath, { method: "POST", body: badPassword, clientIp });
+    if (response.status === 403 || response.status === 429) throw new Error("Canonical IPv6 sign-in was denied");
+  }
+  const ipv6Rows = await testDb.query("SELECT attempt_count FROM app.auth_ip_limits WHERE action = 'sign-in'");
+  if (ipv6Rows.rowCount !== beforeIpv6 + 1 || !ipv6Rows.rows.some((row) => row.attempt_count === 2)) throw new Error("Equivalent IPv6 addresses did not share a counter");
+
+  await testDb.query("INSERT INTO app.auth_ip_limits (ip_hash, action, attempt_count) VALUES ($1, 'sign-in', 19)", [signupHash]);
+  const signinRace = await Promise.all([
+    api(authPath, { method: "POST", body: badPassword }),
+    api(authPath, { method: "POST", body: badPassword }),
+  ]);
+  if (signinRace.filter((response) => response.status === 429).length !== 1 || signinRace.filter((response) => response.status !== 429).length !== 1) throw new Error("Concurrent sign-ins bypassed IP limit");
+  const blockedSignin = await api(authPath, { method: "POST", body: { email: alice.email, password: alice.password } });
+  expectStatus(blockedSignin, 429, "sign-in attempt limit");
+  const encodedSignin = await api("/api/auth/sign%2Din/email", { method: "POST", body: { email: alice.email, password: alice.password } });
+  if (encodedSignin.status !== 429 && encodedSignin.status !== 404) throw new Error(`Encoded sign-in path bypassed guard: ${encodedSignin.status}`);
+  await testDb.query("UPDATE app.auth_ip_limits SET window_started_at = CURRENT_TIMESTAMP - INTERVAL '16 minutes' WHERE ip_hash = $1 AND action = 'sign-in'", [signupHash]);
+  expectStatus(await api(authPath, { method: "POST", body: { email: alice.email, password: alice.password } }), 200, "sign-in after window reset");
+  await testDb.query("UPDATE app.auth_ip_limits SET window_started_at = CURRENT_TIMESTAMP - INTERVAL '49 hours' WHERE ip_hash = $1", [signupHash]);
+  const pruned = spawnSync(process.execPath, [fileURLToPath(new URL("prune-auth-ip-limits.mjs", import.meta.url))], {
+    cwd, env: { ...process.env, DATABASE_URL: runtimeTestUrl.toString() }, stdio: "pipe",
+  });
+  if (pruned.status !== 0 || (await testDb.query("SELECT 1 FROM app.auth_ip_limits WHERE ip_hash = $1", [signupHash])).rows.length) throw new Error(`Auth IP pruning failed: ${pruned.stderr?.toString()}`);
+
+  const unconfiguredPort = await freePort();
+  const unconfiguredOrigin = `http://127.0.0.1:${unconfiguredPort}`;
+  misconfiguredServer = spawn(process.execPath, [nextCli, "start", "-p", String(unconfiguredPort), "-H", "127.0.0.1"], {
+    cwd,
+    env: { ...process.env, DATABASE_URL: runtimeTestUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: unconfiguredOrigin,
+      AUTH_RATE_LIMIT_ENABLED: "true", AUTH_PROXY_SECRET: "", AUTH_IP_HASH_KEY: authIpHashKey },
+    stdio: "ignore",
+  });
+  let unconfiguredReady = false;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (misconfiguredServer.exitCode !== null) throw new Error("Unconfigured Next server exited");
+    try {
+      if ((await fetch(unconfiguredOrigin, { signal: AbortSignal.timeout(1000) })).ok) { unconfiguredReady = true; break; }
+    } catch { /* Starting. */ }
+    await delay(250);
+  }
+  if (!unconfiguredReady) throw new Error("Unconfigured Next server did not start");
+  const unconfigured = await fetch(`${unconfiguredOrigin}${authPath}`, {
+    method: "POST", headers: { origin: unconfiguredOrigin, "content-type": "application/json" },
+    body: JSON.stringify(badPassword),
+  });
+  expectStatus(unconfigured, 503, "missing auth guard configuration");
+  if ((await unconfigured.json()).code !== "auth_ip_guard_unconfigured") throw new Error("Unconfigured auth guard error changed");
+
+  console.log("Identity HTTP integration: tenant/role/origin deny, revocation and trusted auth IP limits passed");
 } finally {
+  if (misconfiguredServer && misconfiguredServer.exitCode === null) {
+    misconfiguredServer.kill("SIGTERM");
+    await Promise.race([new Promise((resolve) => misconfiguredServer.once("exit", resolve)), delay(5000)]);
+  }
   if (server && server.exitCode === null) {
     server.kill("SIGTERM");
     await Promise.race([new Promise((resolve) => server.once("exit", resolve)), delay(5000)]);

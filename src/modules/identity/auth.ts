@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 
 import { getPool } from "./db";
+import { authIpGuardEnabled } from "./auth-ip-limit";
 
 function createAuth() {
   const secret = process.env.BETTER_AUTH_SECRET;
@@ -13,6 +14,10 @@ function createAuth() {
     secret,
     baseURL,
     emailAndPassword: { enabled: true },
+    rateLimit: {
+      enabled: process.env.NODE_ENV === "production",
+      customRules: authIpGuardEnabled() ? { "/sign-up/*": false, "/sign-in/*": false } : undefined,
+    },
     advanced: { database: { generateId: "uuid" } },
   });
 }

@@ -68,6 +68,7 @@ try {
       DATABASE_URL: testRuntimeUrl.toString(),
       BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
       BETTER_AUTH_URL: origin,
+      AUTH_RATE_LIMIT_ENABLED: "false",
       PUBLIC_BOOKING_ENABLED: "true",
       PUBLIC_BOOKING_PROXY_SECRET: bookingProxySecret,
       PUBLIC_BOOKING_IP_HASH_KEY: bookingIpHashKey,
