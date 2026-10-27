@@ -84,7 +84,7 @@ try {
   const origin = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
     cwd,
-    env: { ...process.env, DATABASE_URL: testRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin,
+    env: { ...process.env, DATABASE_URL: testRuntimeUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: origin, AUTH_RATE_LIMIT_ENABLED: "false",
       OPENAI_API_KEY: "test-only-key", OPENAI_BASE_URL: `http://127.0.0.1:${providerPort}/v1`, OPENAI_MODEL: "gpt-6-luna" },
     stdio: "ignore",
   });
@@ -142,6 +142,8 @@ try {
   expect(published.status === 200, "Publishing failed");
   expect((await api(`/api/v1/knowledge/${document.id}`, { method: "PATCH", cookie: carol.cookie, org: orgA.id, body: { status: "draft" } })).status === 403, "Member changed status");
   expect((await api(`/api/v1/knowledge/${document.id}`, { method: "PATCH", cookie: bob.cookie, org: orgB.id, body: { status: "draft" } })).status === 404, "Cross-tenant status change allowed");
+  const deniedCount = await testDb.query("SELECT request_count FROM app.app_user_limits WHERE user_id = $1", [bob.id]);
+  expect(deniedCount.rows[0]?.request_count === 1, "Cross-tenant knowledge write consumed user quota");
   const visible = await api("/api/v1/knowledge", { cookie: carol.cookie, org: orgA.id });
   expect((await visible.json()).documents.length === 1, "Member did not see published source");
 
@@ -166,7 +168,52 @@ try {
   } catch (error) {
     if (error.code !== "23503") throw error;
   }
-  console.log("AI Core integration: published-only knowledge, roles, cross-tenant deny, read-only tool, audit and quota passed (mock provider)");
+  const aliceBeforeDenials = (await testDb.query("SELECT request_count FROM app.app_user_limits WHERE user_id = $1", [alice.id])).rows[0].request_count;
+  expect((await api("/api/v1/knowledge", { method: "POST", cookie: carol.cookie, org: orgA.id, body: { title: "No", body: "No" } })).status === 403, "Member bypassed knowledge role check");
+  expect((await api("/api/v1/organizations/current/memberships", { method: "POST", cookie: alice.cookie, org: orgB.id, body: { userId: carol.id, role: "member" } })).status === 404, "Cross-tenant member write was not denied");
+  expect((await testDb.query("SELECT request_count FROM app.app_user_limits WHERE user_id = $1", [alice.id])).rows[0].request_count === aliceBeforeDenials, "Cross-tenant denial consumed user quota");
+  expect(!(await testDb.query("SELECT 1 FROM app.app_user_limits WHERE user_id = $1", [carol.id])).rows.length, "Role denial consumed user quota");
+
+  await testDb.query("UPDATE app.app_user_limits SET request_count = 59 WHERE user_id = $1", [alice.id]);
+  const simultaneous = await Promise.all([
+    api("/api/v1/organizations", { method: "POST", cookie: alice.cookie, body: { name: "", timeZone: "Europe/Rome" } }),
+    api("/api/v1/knowledge", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { title: "", body: "" } }),
+  ]);
+  expect(simultaneous.filter((response) => response.status === 429).length === 1 && simultaneous.filter((response) => response.status === 422).length === 1, "Concurrent writes bypassed the user limit");
+  const limitedRoutes = [
+    ["/api/v1/organizations", undefined, { name: "Limited", timeZone: "Europe/Rome" }],
+    ["/api/v1/organizations/current/memberships", orgA.id, { userId: bob.id, role: "admin" }],
+    ["/api/v1/knowledge", orgA.id, { title: "Limited", body: "Limited" }],
+    [`/api/v1/knowledge/${document.id}`, orgA.id, { status: "draft" }],
+    ["/api/v1/ai/chat", orgA.id, { question: "Orari?" }],
+  ];
+  const callsAtLimit = providerCalls;
+  for (const [path, org, body] of limitedRoutes) {
+    const response = await api(path, { method: path.includes(`/knowledge/${document.id}`) ? "PATCH" : "POST", cookie: alice.cookie, org, body });
+    expect(response.status === 429 && (await response.json()).code === "app_user_rate_limited", `User limit missing on ${path}`);
+  }
+  expect(providerCalls === callsAtLimit, "User-limited request reached provider");
+  expect((await api("/api/v1/knowledge", { cookie: alice.cookie, org: orgA.id })).status === 200, "Read consumed write quota");
+  expect((await api("/api/v1/organizations", { cookie: alice.cookie })).status === 200, "Organization read consumed write quota");
+  expect((await api("/api/v1/organizations/current/memberships", { method: "POST", cookie: carol.cookie, org: orgA.id, body: { userId: bob.id, role: "admin" } })).status === 403, "Rate limit masked role denial");
+  expect((await api("/api/v1/knowledge", { method: "POST", cookie: alice.cookie, org: orgB.id, body: { title: "No", body: "No" } })).status === 404, "Rate limit masked tenant denial");
+
+  await testDb.query("INSERT INTO app.memberships (organization_id, user_id, role, added_by_user_id) VALUES ($1, $2, 'admin', $3)", [orgA.id, bob.id, alice.id]);
+  await testDb.query("UPDATE app.app_user_limits SET request_count = 60 WHERE user_id = $1", [bob.id]);
+  for (const org of [orgA.id, orgB.id]) {
+    const response = await api("/api/v1/ai/chat", { method: "POST", cookie: bob.cookie, org, body: { question: "Orari?" } });
+    expect(response.status === 429 && (await response.json()).code === "app_user_rate_limited", "Organization switch bypassed user limit");
+  }
+  await testDb.query("UPDATE app.app_user_limits SET window_started_at = CURRENT_TIMESTAMP - INTERVAL '2 hours' WHERE user_id = $1", [alice.id]);
+  expect((await api("/api/v1/knowledge", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { title: "", body: "" } })).status === 422, "Expired user window did not reset");
+  const reset = await testDb.query("SELECT request_count FROM app.app_user_limits WHERE user_id = $1", [alice.id]);
+  expect(reset.rows[0]?.request_count === 1, "Reset user window count is incorrect");
+  await testDb.query("UPDATE app.app_user_limits SET window_started_at = CURRENT_TIMESTAMP - INTERVAL '49 hours' WHERE user_id = $1", [bob.id]);
+  const pruned = spawnSync(process.execPath, [fileURLToPath(new URL("prune-app-user-limits.mjs", import.meta.url))], {
+    cwd, env: { ...process.env, DATABASE_URL: testRuntimeUrl.toString() }, stdio: "pipe",
+  });
+  expect(pruned.status === 0 && !(await testDb.query("SELECT 1 FROM app.app_user_limits WHERE user_id = $1", [bob.id])).rows.length, `User pruning failed: ${pruned.stderr?.toString()}`);
+  console.log("AI Core integration: published-only knowledge, roles, tenant deny, AI quota and global user limits passed (mock provider)");
 } finally {
   await stopProcess(server);
   if (provider) await new Promise((resolve) => provider.close(resolve));

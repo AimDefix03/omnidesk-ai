@@ -1,6 +1,7 @@
 import { resolveActor } from "@/modules/identity/actor";
+import { limitAppWrite } from "@/modules/identity/app-user-limit";
 import { assertSameOrigin, handleApi, readJsonObject } from "@/modules/identity/http";
-import { setDocumentStatus } from "@/modules/knowledge/documents";
+import { assertDocumentWriteAccess, setDocumentStatus } from "@/modules/knowledge/documents";
 
 export const runtime = "nodejs";
 
@@ -9,6 +10,8 @@ export function PATCH(request: Request, context: { params: Promise<{ id: string 
     assertSameOrigin(request);
     const actor = await resolveActor(request);
     const { id } = await context.params;
+    await assertDocumentWriteAccess(actor, id);
+    await limitAppWrite(actor.userId);
     const input = await readJsonObject(request, ["status"]);
     if (input.status !== "draft" && input.status !== "published") {
       return { status: 422, body: { code: "invalid_status", message: "Expected draft or published" } };

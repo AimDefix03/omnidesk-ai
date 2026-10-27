@@ -60,6 +60,19 @@ export async function createDraft(actor: ActorContext, input: { title: string; b
   return mapDocument(result.rows[0]);
 }
 
+export async function assertDocumentWriteAccess(actor: ActorContext, id: string): Promise<void> {
+  requireRole(actor, ["owner", "admin"]);
+  if (!uuidPattern.test(id)) throw new ApiError(400, "invalid_document", "Invalid document selector");
+  const result = await getPool().query(
+    `SELECT 1 FROM app.knowledge_documents d
+       JOIN app.memberships m ON m.organization_id = d.organization_id
+      WHERE d.id = $3 AND d.organization_id = $1 AND m.user_id = $2
+        AND m.role IN ('owner', 'admin')`,
+    [actor.organizationId, actor.userId, id],
+  );
+  if (!result.rows[0]) throw new ApiError(404, "document_not_found", "Document not found or already in requested state");
+}
+
 export async function setDocumentStatus(actor: ActorContext, id: string, status: "draft" | "published"): Promise<KnowledgeDocument> {
   requireRole(actor, ["owner", "admin"]);
   if (!uuidPattern.test(id)) throw new ApiError(400, "invalid_document", "Invalid document selector");

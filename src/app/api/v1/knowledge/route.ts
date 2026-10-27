@@ -1,4 +1,5 @@
-import { resolveActor } from "@/modules/identity/actor";
+import { requireRole, resolveActor } from "@/modules/identity/actor";
+import { limitAppWrite } from "@/modules/identity/app-user-limit";
 import { assertSameOrigin, handleApi, readJsonObject } from "@/modules/identity/http";
 import { createDraft, listDocuments, parseDocument } from "@/modules/knowledge/documents";
 
@@ -15,6 +16,8 @@ export function POST(request: Request) {
   return handleApi(async () => {
     assertSameOrigin(request);
     const actor = await resolveActor(request);
+    requireRole(actor, ["owner", "admin"]);
+    await limitAppWrite(actor.userId);
     const input = parseDocument(await readJsonObject(request, ["title", "body"]));
     return { status: 201, body: { document: await createDraft(actor, input) } };
   });
