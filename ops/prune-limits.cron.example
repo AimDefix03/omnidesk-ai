@@ -1,0 +1,7 @@
+# Esempio per un host con progetto in /srv/omnidesk e variabili DB disponibili.
+# Installare nel scheduler del deployment solo dopo aver verificato percorso e ambiente.
+# Quattro job indipendenti, almeno una volta al giorno. Non contiene segreti.
+3 3 * * * cd /srv/omnidesk && npm run booking:prune-ip
+8 3 * * * cd /srv/omnidesk && npm run booking:prune-users
+13 3 * * * cd /srv/omnidesk && npm run app:prune-users
+18 3 * * * cd /srv/omnidesk && npm run auth:prune-ip

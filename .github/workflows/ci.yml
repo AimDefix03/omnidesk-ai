@@ -63,6 +63,8 @@ jobs:
         run: npm run test:ai
       - name: Booking catalog integration tests
         run: npm run test:booking
+      - name: Local proxy and pruning integration tests
+        run: npm run test:proxy
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - name: Dashboard browser integration tests
