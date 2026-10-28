@@ -143,6 +143,21 @@ try {
   assert.equal(authRows.rowCount, 1);
   assert.notEqual(authRows.rows[0].ip_hash, hash(authHashKey, "203.0.113.99"));
 
+  await docker("stop", "-t", "10", originName);
+  const stoppedOrigin = await fetch(base, { signal: AbortSignal.timeout(3000) });
+  assert.equal(stoppedOrigin.status, 502, "Caddy did not fail closed while Next was stopped");
+  assert.equal(await docker("run", "--rm", "--user", "10001:20000", "-v", `${volume}:/run/omnidesk`,
+    "node:24-alpine", "node", "-e",
+    "const f=require('node:fs');process.exit(f.existsSync('/run/omnidesk/origin.sock')?1:0)"), "",
+  "Graceful Next shutdown left a stale socket");
+  await docker("start", originName);
+  await waitFor(async () => {
+    if ((await docker("inspect", "--format", "{{.State.Running}}", originName)) !== "true") return false;
+    return (await fetch(base, { signal: AbortSignal.timeout(1000) })).ok;
+  }, "Caddy to restarted Next");
+  await docker("exec", originName, "node", "-e",
+    "const f=require('node:fs');const s=f.statSync('/run/omnidesk/origin.sock');process.exit(s.isSocket()&&s.uid===10001&&s.gid===20000&&(s.mode&0o777)===0o660?0:1)");
+
   const bookingPath = `/api/v1/public/booking/${token}/availability?day=2026-10-28`;
   const directBookingCode = `const h=require('node:http');h.get({socketPath:'/run/omnidesk/origin.sock',path:${JSON.stringify(bookingPath)}},x=>{x.resume();x.on('end',()=>process.exit(x.statusCode===403?0:1))}).on('error',()=>process.exit(2));`;
   await docker("exec", originName, "node", "-e", directBookingCode);
@@ -155,9 +170,14 @@ try {
   const bookingRows = await db.query("SELECT ip_hash FROM app.public_booking_ip_limits");
   assert.equal(bookingRows.rowCount, 1);
   assert.notEqual(bookingRows.rows[0].ip_hash, hash(bookingHashKey, "203.0.113.99"));
+  await docker("restart", "-t", "10", proxyName);
+  await waitFor(async () => (await fetch(base, { signal: AbortSignal.timeout(1000) })).ok,
+    "restarted Caddy to Next over Unix");
+  const bookingAfterRestart = await fetch(`${base}${bookingPath}`);
+  assert.equal(bookingAfterRestart.status, 404, "Booking guard changed after Caddy restart");
   const logs = `${await docker("logs", proxyName)}\n${await docker("logs", originName)}`;
   assert(!logs.includes(token) && !logs.includes(authSecret) && !logs.includes(bookingSecret), "Logs exposed token or proxy secret");
-  console.log("Caddy + Next over Unix passed: separate users, shared group, outsider denied, guarded auth and redacted logs");
+  console.log("Caddy + Next over Unix passed: separate users, restarts, guarded auth and redacted logs");
 } finally {
   await docker("rm", "-f", proxyName, originName).catch(() => undefined);
   await docker("volume", "rm", volume).catch(() => undefined);
