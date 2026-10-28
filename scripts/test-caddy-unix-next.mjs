@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,6 +61,12 @@ async function waitFor(check, label) {
 function hash(key, ip) { return createHmac("sha256", key).update(ip).digest("hex"); }
 
 try {
+  const invalidMode = spawnSync(process.execPath, [fileURLToPath(new URL("local-origin.mjs", import.meta.url))], {
+    cwd: root, encoding: "utf8", env: { ...process.env,
+      OMNIDESK_ORIGIN_SOCKET: "/tmp/omnidesk-invalid-mode.sock", OMNIDESK_ORIGIN_SOCKET_MODE: "0777" },
+  });
+  assert.equal(invalidMode.status, 1, "Origin accepted an unsafe socket mode");
+  assert(invalidMode.stderr.includes("OMNIDESK_ORIGIN_SOCKET_MODE must be 0600 or 0660"));
   await admin.connect();
   adminConnected = true;
   await admin.query(`CREATE DATABASE "${dbName}"`);
@@ -79,36 +85,46 @@ try {
     "Source archive contains an environment file");
   const extracted = spawnSync("tar", ["-x", "-C", temp], { input: archive.stdout });
   assert(!extracted.error && extracted.status === 0, "Could not extract tracked source");
+  // Include the current origin source when this test is run before committing the permission change.
+  await copyFile(join(root, "scripts/local-origin.mjs"), join(temp, "scripts/local-origin.mjs"));
   await writeFile(join(temp, "Dockerfile"), [
     "FROM node:24-alpine", "WORKDIR /app", "COPY package.json package-lock.json ./", "RUN npm ci",
     "COPY . .", "RUN npm run build", "CMD [\"node\", \"scripts/local-origin.mjs\"]", "",
   ].join("\n"));
   await docker("build", "-q", "-t", name, temp);
   await docker("volume", "create", volume);
+  await docker("run", "--rm", "-v", `${volume}:/run/omnidesk`, "node:24-alpine", "sh", "-c",
+    "chown 10001:20000 /run/omnidesk && chmod 750 /run/omnidesk");
 
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  await docker("run", "-d", "--name", originName, "--add-host", "host.docker.internal:host-gateway",
+  await docker("run", "-d", "--name", originName, "--user", "10001:20000",
+    "--add-host", "host.docker.internal:host-gateway",
     "-v", `${volume}:/run/omnidesk`,
     "-e", `DATABASE_URL=${appUrl.toString()}`, "-e", `BETTER_AUTH_SECRET=${randomBytes(32).toString("hex")}`,
     "-e", `BETTER_AUTH_URL=${base}`, "-e", "AUTH_VERIFICATION_MODE=off",
     "-e", "AUTH_RATE_LIMIT_ENABLED=true", "-e", "PUBLIC_BOOKING_ENABLED=true",
     "-e", `AUTH_PROXY_SECRET=${authSecret}`, "-e", `AUTH_IP_HASH_KEY=${authHashKey}`,
     "-e", `PUBLIC_BOOKING_PROXY_SECRET=${bookingSecret}`, "-e", `PUBLIC_BOOKING_IP_HASH_KEY=${bookingHashKey}`,
-    "-e", "OMNIDESK_ORIGIN_SOCKET=/run/omnidesk/origin.sock", name);
+    "-e", "OMNIDESK_ORIGIN_SOCKET=/run/omnidesk/origin.sock",
+    "-e", "OMNIDESK_ORIGIN_SOCKET_MODE=0660", name);
   await waitFor(async () => {
     const state = await docker("inspect", "--format", "{{.State.Running}}", originName);
     if (state !== "true") throw new Error("Next container exited");
     return (await docker("exec", originName, "node", "-e",
-      "const f=require('node:fs');const s=f.statSync('/run/omnidesk/origin.sock');process.exit(s.isSocket()&&(s.mode&0o777)===0o600?0:1)")) === "";
-  }, "private Next Unix socket");
+      "const f=require('node:fs');const d=f.statSync('/run/omnidesk');const s=f.statSync('/run/omnidesk/origin.sock');process.exit(s.isSocket()&&s.uid===10001&&s.gid===20000&&(s.mode&0o777)===0o660&&d.uid===10001&&d.gid===20000&&(d.mode&0o777)===0o750?0:1)")) === "";
+  }, "group-restricted Next Unix socket");
   assert.equal(await docker("port", originName), "", "Next exposed a TCP port");
+  await docker("run", "--rm", "--user", "10003:30000", "-v", `${volume}:/run/omnidesk`,
+    "node:24-alpine", "node", "-e",
+    "const n=require('node:net');const c=n.connect('/run/omnidesk/origin.sock');c.on('connect',()=>process.exit(2));c.on('error',e=>process.exit(e.code==='EACCES'?0:1))");
 
-  await docker("run", "-d", "--name", proxyName, "--user", "0:0",
+  await docker("run", "-d", "--name", proxyName, "--user", "10002:20000",
     "-p", `127.0.0.1:${port}:8080`, "-v", `${volume}:/run/omnidesk`,
     "-v", `${caddyfile}:/etc/caddy/Caddyfile:ro`, "-v", `${startScript}:/etc/caddy/start-caddy.sh:ro`,
     "-e", "OMNIDESK_SITE_ADDRESS=:8080", "-e", `AUTH_PROXY_SECRET=${authSecret}`,
     "-e", `PUBLIC_BOOKING_PROXY_SECRET=${bookingSecret}`,
+    "-e", "XDG_CONFIG_HOME=/tmp/caddy-config", "-e", "XDG_DATA_HOME=/tmp/caddy-data",
     "caddy:2.10.2-alpine", "/etc/caddy/start-caddy.sh");
   await waitFor(async () => (await fetch(base, { signal: AbortSignal.timeout(1000) })).ok, "Caddy to Next over Unix");
 
@@ -141,7 +157,7 @@ try {
   assert.notEqual(bookingRows.rows[0].ip_hash, hash(bookingHashKey, "203.0.113.99"));
   const logs = `${await docker("logs", proxyName)}\n${await docker("logs", originName)}`;
   assert(!logs.includes(token) && !logs.includes(authSecret) && !logs.includes(bookingSecret), "Logs exposed token or proxy secret");
-  console.log("Caddy + Next over Unix passed: private socket, no origin port, guarded auth, booking headers and redacted logs");
+  console.log("Caddy + Next over Unix passed: separate users, shared group, outsider denied, guarded auth and redacted logs");
 } finally {
   await docker("rm", "-f", proxyName, originName).catch(() => undefined);
   await docker("volume", "rm", volume).catch(() => undefined);
