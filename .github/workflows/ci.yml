@@ -69,6 +69,8 @@ jobs:
         run: npm run test:caddy
       - name: Caddy and Next integration test
         run: npm run test:caddy-next
+      - name: Caddy and Next Unix socket integration test
+        run: npm run test:caddy-unix-next
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - name: Email verification integration tests (local sink)

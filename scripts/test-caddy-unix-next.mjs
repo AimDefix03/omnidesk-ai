@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { execFile, spawnSync } from "node:child_process";
+import { createHmac, randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import pg from "pg";
+
+const exec = promisify(execFile);
+const root = fileURLToPath(new URL("..", import.meta.url));
+const adminUrl = process.env.MIGRATION_DATABASE_URL;
+const runtimeUrl = process.env.DATABASE_URL;
+if (!adminUrl || !runtimeUrl) throw new Error("Database URLs are required");
+const name = `omnidesk-unix-next-${randomBytes(5).toString("hex")}`;
+const volume = `${name}-socket`;
+const originName = `${name}-origin`;
+const proxyName = `${name}-proxy`;
+const dbName = `omnidesk_unix_next_${randomBytes(6).toString("hex")}`;
+const sourceUrl = new URL(adminUrl);
+sourceUrl.pathname = `/${dbName}`;
+const appUrl = new URL(runtimeUrl);
+appUrl.pathname = `/${dbName}`;
+appUrl.hostname = "host.docker.internal";
+const admin = new pg.Client({ connectionString: adminUrl });
+const db = new pg.Client({ connectionString: sourceUrl.toString() });
+const authSecret = randomBytes(32).toString("hex");
+const bookingSecret = randomBytes(32).toString("hex");
+const authHashKey = randomBytes(32).toString("hex");
+const bookingHashKey = randomBytes(32).toString("hex");
+const token = randomBytes(32).toString("hex");
+const temp = await mkdtemp(join(tmpdir(), "omnidesk-unix-image-"));
+const caddyfile = fileURLToPath(new URL("../ops/Caddyfile.example", import.meta.url));
+const startScript = fileURLToPath(new URL("../ops/start-caddy.sh", import.meta.url));
+const migrationCli = fileURLToPath(new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url));
+let adminConnected = false;
+
+async function docker(...args) {
+  const { stdout, stderr } = await exec("docker", args, { timeout: 180_000, maxBuffer: 4 * 1024 * 1024 });
+  return (args[0] === "logs" ? `${stdout}${stderr}` : stdout).trim();
+}
+async function freePort() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  await new Promise((resolve) => server.close(resolve));
+  return address.port;
+}
+async function waitFor(check, label) {
+  let lastError;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try { if (await check()) return; } catch (error) { lastError = error; }
+    await delay(200);
+  }
+  throw new Error(`Timed out waiting for ${label}: ${lastError?.message ?? "not ready"}`);
+}
+function hash(key, ip) { return createHmac("sha256", key).update(ip).digest("hex"); }
+
+try {
+  await admin.connect();
+  adminConnected = true;
+  await admin.query(`CREATE DATABASE "${dbName}"`);
+  await db.connect();
+  const migration = spawnSync(process.execPath, [migrationCli, "up", "-m", "db/migrations", "--migrations-schema", "public"], {
+    cwd: root, env: { ...process.env, DATABASE_URL: sourceUrl.toString() }, stdio: "ignore",
+  });
+  assert(!migration.error && migration.status === 0, "Unix Caddy/Next test migrations failed");
+
+  // The image receives only committed source files. Local .env files and other ignored files never enter Docker's build context.
+  const archive = spawnSync("git", ["archive", "HEAD"], { cwd: root, maxBuffer: 32 * 1024 * 1024 });
+  assert(!archive.error && archive.status === 0, "Could not archive tracked source");
+  const listing = spawnSync("tar", ["-tf", "-"], { input: archive.stdout, encoding: "utf8" });
+  assert(!listing.error && listing.status === 0, "Could not inspect source archive");
+  assert(!listing.stdout.split("\n").some((path) => /(^|\/)\.env(\..+)?$/.test(path) && !path.endsWith(".env.example")),
+    "Source archive contains an environment file");
+  const extracted = spawnSync("tar", ["-x", "-C", temp], { input: archive.stdout });
+  assert(!extracted.error && extracted.status === 0, "Could not extract tracked source");
+  await writeFile(join(temp, "Dockerfile"), [
+    "FROM node:24-alpine", "WORKDIR /app", "COPY package.json package-lock.json ./", "RUN npm ci",
+    "COPY . .", "RUN npm run build", "CMD [\"node\", \"scripts/local-origin.mjs\"]", "",
+  ].join("\n"));
+  await docker("build", "-q", "-t", name, temp);
+  await docker("volume", "create", volume);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  await docker("run", "-d", "--name", originName, "--add-host", "host.docker.internal:host-gateway",
+    "-v", `${volume}:/run/omnidesk`,
+    "-e", `DATABASE_URL=${appUrl.toString()}`, "-e", `BETTER_AUTH_SECRET=${randomBytes(32).toString("hex")}`,
+    "-e", `BETTER_AUTH_URL=${base}`, "-e", "AUTH_VERIFICATION_MODE=off",
+    "-e", "AUTH_RATE_LIMIT_ENABLED=true", "-e", "PUBLIC_BOOKING_ENABLED=true",
+    "-e", `AUTH_PROXY_SECRET=${authSecret}`, "-e", `AUTH_IP_HASH_KEY=${authHashKey}`,
+    "-e", `PUBLIC_BOOKING_PROXY_SECRET=${bookingSecret}`, "-e", `PUBLIC_BOOKING_IP_HASH_KEY=${bookingHashKey}`,
+    "-e", "OMNIDESK_ORIGIN_SOCKET=/run/omnidesk/origin.sock", name);
+  await waitFor(async () => {
+    const state = await docker("inspect", "--format", "{{.State.Running}}", originName);
+    if (state !== "true") throw new Error("Next container exited");
+    return (await docker("exec", originName, "node", "-e",
+      "const f=require('node:fs');const s=f.statSync('/run/omnidesk/origin.sock');process.exit(s.isSocket()&&(s.mode&0o777)===0o600?0:1)")) === "";
+  }, "private Next Unix socket");
+  assert.equal(await docker("port", originName), "", "Next exposed a TCP port");
+
+  await docker("run", "-d", "--name", proxyName, "--user", "0:0",
+    "-p", `127.0.0.1:${port}:8080`, "-v", `${volume}:/run/omnidesk`,
+    "-v", `${caddyfile}:/etc/caddy/Caddyfile:ro`, "-v", `${startScript}:/etc/caddy/start-caddy.sh:ro`,
+    "-e", "OMNIDESK_SITE_ADDRESS=:8080", "-e", `AUTH_PROXY_SECRET=${authSecret}`,
+    "-e", `PUBLIC_BOOKING_PROXY_SECRET=${bookingSecret}`,
+    "caddy:2.10.2-alpine", "/etc/caddy/start-caddy.sh");
+  await waitFor(async () => (await fetch(base, { signal: AbortSignal.timeout(1000) })).ok, "Caddy to Next over Unix");
+
+  const directCode = `const h=require('node:http');const r=h.request({socketPath:'/run/omnidesk/origin.sock',path:'/api/auth/sign-up/email',method:'POST',headers:{origin:${JSON.stringify(base)},'content-type':'application/json'}},x=>{x.resume();x.on('end',()=>process.exit(x.statusCode===403?0:1))});r.on('error',()=>process.exit(2));r.end(JSON.stringify({name:'Direct',email:'direct@example.invalid',password:'password-12345'}));`;
+  await docker("exec", originName, "node", "-e", directCode);
+
+  const email = `unix-${randomBytes(5).toString("hex")}@example.invalid`;
+  const signup = await fetch(`${base}/api/auth/sign-up/email`, {
+    method: "POST", headers: { origin: base, "content-type": "application/json",
+      "x-auth-client-ip": "203.0.113.99", "x-auth-proxy-secret": "forged", "x-forwarded-for": "203.0.113.99" },
+    body: JSON.stringify({ name: "Unix Test", email, password: randomBytes(20).toString("base64url") }),
+  });
+  assert.equal(signup.status, 200, `Signup over Unix returned ${signup.status}`);
+  assert((await signup.json()).user.id, "Signup over Unix did not create a user");
+  const authRows = await db.query("SELECT ip_hash FROM app.auth_ip_limits WHERE action = 'sign-up'");
+  assert.equal(authRows.rowCount, 1);
+  assert.notEqual(authRows.rows[0].ip_hash, hash(authHashKey, "203.0.113.99"));
+
+  const bookingPath = `/api/v1/public/booking/${token}/availability?day=2026-10-28`;
+  const directBookingCode = `const h=require('node:http');h.get({socketPath:'/run/omnidesk/origin.sock',path:${JSON.stringify(bookingPath)}},x=>{x.resume();x.on('end',()=>process.exit(x.statusCode===403?0:1))}).on('error',()=>process.exit(2));`;
+  await docker("exec", originName, "node", "-e", directBookingCode);
+  const booking = await fetch(`${base}${bookingPath}`, { headers: {
+    "x-booking-client-ip": "203.0.113.99", "x-booking-proxy-secret": "forged", "x-forwarded-for": "203.0.113.99",
+  } });
+  assert.equal(booking.status, 404, "Unknown booking link did not return 404");
+  assert(booking.headers.get("cache-control")?.split(",").every((value) => value.trim() === "no-store"));
+  assert(booking.headers.get("referrer-policy")?.split(",").every((value) => value.trim() === "no-referrer"));
+  const bookingRows = await db.query("SELECT ip_hash FROM app.public_booking_ip_limits");
+  assert.equal(bookingRows.rowCount, 1);
+  assert.notEqual(bookingRows.rows[0].ip_hash, hash(bookingHashKey, "203.0.113.99"));
+  const logs = `${await docker("logs", proxyName)}\n${await docker("logs", originName)}`;
+  assert(!logs.includes(token) && !logs.includes(authSecret) && !logs.includes(bookingSecret), "Logs exposed token or proxy secret");
+  console.log("Caddy + Next over Unix passed: private socket, no origin port, guarded auth, booking headers and redacted logs");
+} finally {
+  await docker("rm", "-f", proxyName, originName).catch(() => undefined);
+  await docker("volume", "rm", volume).catch(() => undefined);
+  await docker("image", "rm", name).catch(() => undefined);
+  await db.end().catch(() => undefined);
+  if (adminConnected) await admin.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+  await admin.end().catch(() => undefined);
+  await rm(temp, { recursive: true, force: true });
+}
