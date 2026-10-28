@@ -25,7 +25,7 @@ const admin = new pg.Client({ connectionString: adminUrl });
 const db = new pg.Client({ connectionString: sourceUrl.toString() });
 const temp = await mkdtemp(join(tmpdir(), "omnidesk-prune-schedule-"));
 const context = join(temp, "context");
-const cronPath = join(temp, "root.cron");
+const cronPath = join(context, "root.cron");
 const migrationCli = fileURLToPath(new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url));
 const commands = ["booking:prune-ip", "booking:prune-users", "app:prune-users", "auth:prune-ip"];
 const messages = [
@@ -99,20 +99,29 @@ try {
   }
   await writeFile(join(context, "Dockerfile"), [
     "FROM node:24-alpine", "WORKDIR /app", "COPY package.json package-lock.json ./",
-    "RUN npm ci --omit=dev --ignore-scripts", "COPY scripts/ ./scripts/", "",
+    "RUN npm ci --omit=dev --ignore-scripts", "COPY scripts/ ./scripts/",
+    "COPY root.cron /etc/crontabs/root", "RUN chmod 600 /etc/crontabs/root", "",
   ].join("\n"));
   await writeFile(cronPath, `${commands.map((command) =>
     `* * * * * cd /app && npm run ${command} >> /tmp/prune.log 2>&1`).join("\n")}\n`, { mode: 0o600 });
   await docker("build", "-q", "-t", name, context);
   await docker("run", "-d", "--name", name, "--add-host", "host.docker.internal:host-gateway",
-    "-v", `${cronPath}:/etc/crontabs/root:ro`, "-e", `DATABASE_URL=${appUrl.toString()}`,
+    "-e", `DATABASE_URL=${appUrl.toString()}`,
     name, "crond", "-f", "-l", "8");
-  await waitFor(async () => {
-    const state = await docker("inspect", "--format", "{{.State.Running}}", name);
-    if (state !== "true") throw new Error("Cron container exited");
-    const log = await docker("exec", name, "sh", "-c", "cat /tmp/prune.log 2>/dev/null || true");
-    return messages.every((message) => log.includes(message));
-  }, "four scheduled prune jobs");
+  try {
+    await waitFor(async () => {
+      const state = await docker("inspect", "--format", "{{.State.Running}}", name);
+      if (state !== "true") throw new Error("Cron container exited");
+      const log = await docker("exec", name, "sh", "-c", "cat /tmp/prune.log 2>/dev/null || true");
+      return messages.every((message) => log.includes(message));
+    }, "four scheduled prune jobs");
+  } catch (error) {
+    const appLog = await docker("exec", name, "sh", "-c", "cat /tmp/prune.log 2>/dev/null || true").catch(() => "");
+    const cronLog = await docker("logs", name).catch(() => "");
+    throw new Error(`${error.message}; jobResults=${messages.map((message) => appLog.includes(message))}; `
+      + `cronStarted=${cronLog.includes("crond")}; missingDbUrl=${appLog.includes("DATABASE_URL is required")}; `
+      + `connectionError=${/ECONNREFUSED|ENOTFOUND|ETIMEDOUT/.test(appLog)}; authError=${appLog.includes("password authentication failed")}`);
+  }
   for (const table of ["public_booking_ip_limits", "booking_user_limits", "app_user_limits", "auth_ip_limits"]) {
     const result = await db.query(`SELECT count(*)::int AS count FROM app.${table}`);
     assert.equal(result.rows[0].count, 1, `${table} did not preserve only the fresh counter`);
