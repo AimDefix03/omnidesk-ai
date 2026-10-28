@@ -73,6 +73,8 @@ jobs:
         run: npm run test:caddy-unix-next
       - name: Scheduled pruning integration test
         run: npm run test:prune-scheduler
+      - name: Scheduled PostgreSQL backup and restore test
+        run: npm run test:scheduled-backup
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - name: Email verification integration tests (local sink)

@@ -1,0 +1,4 @@
+# Esempio giornaliero per un host Linux con directory backup privata 0700.
+# Impostare BACKUP_DB_HOST/PORT/USER/NAME, PGPASSWORD e BACKUP_DIR tramite l'ambiente del job.
+# Non installare senza backup fuori host, retention concordata e prova di ripristino sul deployment.
+0 2 * * * /srv/omnidesk/ops/backup-postgres.sh
