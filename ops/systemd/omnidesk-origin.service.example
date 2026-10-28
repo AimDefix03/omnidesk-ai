@@ -1,0 +1,26 @@
+[Unit]
+Description=OmniDesk Next origin on a private Unix socket
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=omnidesk
+Group=omnidesk-socket
+WorkingDirectory=/opt/omnidesk/current
+EnvironmentFile=/etc/omnidesk/origin.env
+RuntimeDirectory=omnidesk
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/env OMNIDESK_ORIGIN_SOCKET=/run/omnidesk/origin.sock OMNIDESK_ORIGIN_SOCKET_MODE=0660 /usr/bin/node /opt/omnidesk/current/scripts/local-origin.mjs
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
