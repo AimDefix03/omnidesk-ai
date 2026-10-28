@@ -1,0 +1,16 @@
+[Unit]
+Wants=omnidesk-origin.service
+After=omnidesk-origin.service
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+SupplementaryGroups=omnidesk-socket
+EnvironmentFile=/etc/omnidesk/caddy.env
+ExecStart=
+ExecStart=/opt/omnidesk/current/ops/start-caddy.sh
+ExecReload=
+ExecReload=/opt/omnidesk/current/ops/start-caddy.sh --check
+ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=5s
