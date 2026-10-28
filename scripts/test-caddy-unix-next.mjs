@@ -127,6 +127,10 @@ try {
     "-e", "XDG_CONFIG_HOME=/tmp/caddy-config", "-e", "XDG_DATA_HOME=/tmp/caddy-data",
     "caddy:2.10.2-alpine", "/etc/caddy/start-caddy.sh");
   await waitFor(async () => (await fetch(base, { signal: AbortSignal.timeout(1000) })).ok, "Caddy to Next over Unix");
+  await docker("exec", originName, "sh", "-c",
+    "output=$(timeout 20s node scripts/local-origin.mjs 2>&1); status=$?; if [ \"$status\" -ne 0 ] && printf '%s' \"$output\" | grep -q 'Origin socket is already active'; then exit 0; fi; printf '%s' \"$output\" | grep -E 'Origin socket|EADDRINUSE|Error' | head -n 3; exit 1");
+  assert((await fetch(base, { signal: AbortSignal.timeout(1000) })).ok,
+    "A second origin process disrupted the active socket");
 
   const directCode = `const h=require('node:http');const r=h.request({socketPath:'/run/omnidesk/origin.sock',path:'/api/auth/sign-up/email',method:'POST',headers:{origin:${JSON.stringify(base)},'content-type':'application/json'}},x=>{x.resume();x.on('end',()=>process.exit(x.statusCode===403?0:1))});r.on('error',()=>process.exit(2));r.end(JSON.stringify({name:'Direct',email:'direct@example.invalid',password:'password-12345'}));`;
   await docker("exec", originName, "node", "-e", directCode);
@@ -175,9 +179,36 @@ try {
     "restarted Caddy to Next over Unix");
   const bookingAfterRestart = await fetch(`${base}${bookingPath}`);
   assert.equal(bookingAfterRestart.status, 404, "Booking guard changed after Caddy restart");
+  await docker("kill", "-s", "KILL", originName);
+  const crashedOrigin = await fetch(base, { signal: AbortSignal.timeout(3000) });
+  assert.equal(crashedOrigin.status, 502, "Caddy did not fail closed after an abrupt Next exit");
+  await docker("run", "--rm", "--user", "10001:20000", "-v", `${volume}:/run/omnidesk`,
+    "node:24-alpine", "node", "-e",
+    "const f=require('node:fs');const s=f.lstatSync('/run/omnidesk/origin.sock');process.exit(s.isSocket()?0:1)");
+  await docker("start", originName);
+  await waitFor(async () => {
+    if ((await docker("inspect", "--format", "{{.State.Running}}", originName)) !== "true") return false;
+    return (await fetch(base, { signal: AbortSignal.timeout(1000) })).ok;
+  }, "Next recovery after SIGKILL");
+  await docker("exec", originName, "node", "-e",
+    "const f=require('node:fs');const s=f.statSync('/run/omnidesk/origin.sock');process.exit(s.isSocket()&&s.uid===10001&&s.gid===20000&&(s.mode&0o777)===0o660?0:1)");
+  assert.equal((await fetch(`${base}${bookingPath}`)).status, 404,
+    "Booking guard changed after abrupt Next restart");
+  await docker("kill", "-s", "KILL", originName);
+  await docker("run", "--rm", "--user", "10001:20000", "-v", `${volume}:/run/omnidesk`,
+    "node:24-alpine", "sh", "-c",
+    "rm /run/omnidesk/origin.sock && umask 177 && : > /run/omnidesk/origin.sock");
+  await docker("start", originName);
+  await waitFor(async () => (await docker("inspect", "--format", "{{.State.Status}}", originName)) === "exited",
+    "origin refusal of a regular file at the socket path");
+  assert.equal(await docker("inspect", "--format", "{{.State.ExitCode}}", originName), "1",
+    "Origin did not report an unsafe socket path as a failed start");
+  await docker("run", "--rm", "--user", "10001:20000", "-v", `${volume}:/run/omnidesk`,
+    "node:24-alpine", "node", "-e",
+    "const f=require('node:fs');const s=f.lstatSync('/run/omnidesk/origin.sock');process.exit(s.isFile()?0:1)");
   const logs = `${await docker("logs", proxyName)}\n${await docker("logs", originName)}`;
   assert(!logs.includes(token) && !logs.includes(authSecret) && !logs.includes(bookingSecret), "Logs exposed token or proxy secret");
-  console.log("Caddy + Next over Unix passed: separate users, restarts, guarded auth and redacted logs");
+  console.log("Caddy + Next over Unix passed: separate users, graceful and abrupt restarts, guarded auth and redacted logs");
 } finally {
   await docker("rm", "-f", proxyName, originName).catch(() => undefined);
   await docker("volume", "rm", volume).catch(() => undefined);
