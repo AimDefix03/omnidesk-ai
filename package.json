@@ -27,6 +27,7 @@
     "proxy:local": "node --env-file-if-exists=.env scripts/local-proxy.mjs",
     "test:proxy": "node --env-file-if-exists=.env scripts/test-local-proxy.mjs",
     "test:caddy": "node scripts/test-caddy-proxy.mjs",
+    "test:caddy-tls": "node scripts/test-caddy-tls.mjs",
     "test:caddy-next": "node --env-file-if-exists=.env scripts/test-caddy-next.mjs",
     "test:caddy-unix-next": "node --env-file-if-exists=.env scripts/test-caddy-unix-next.mjs",
     "test:prune-scheduler": "node --env-file-if-exists=.env scripts/test-prune-scheduler.mjs",

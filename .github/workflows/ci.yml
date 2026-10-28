@@ -67,6 +67,8 @@ jobs:
         run: npm run test:proxy
       - name: Caddy proxy configuration test
         run: npm run test:caddy
+      - name: Caddy local HTTPS test
+        run: npm run test:caddy-tls
       - name: Caddy and Next integration test
         run: npm run test:caddy-next
       - name: Caddy and Next Unix socket integration test
