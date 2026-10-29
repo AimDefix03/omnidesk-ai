@@ -89,7 +89,7 @@ export async function answerQuestion(actor: ActorContext, question: string) {
       const answer = slots.length ? `Slot disponibili per ${safeName} il ${call.args.day} (${availability.timeZone}):\n${lines.join("\n")}${truncated ? "\nElenco parziale: consulta il calendario per gli altri slot." : ""}\nLa disponibilità può cambiare prima della conferma.` :
         `Non risultano slot disponibili per ${safeName} il ${call.args.day} (${availability.timeZone}).`;
       await finishAiRequest(actor, requestId, { status: "succeeded", sourceCount, toolCalls, inputTokens, outputTokens });
-      return { answer, sources: [], slots, timeZone: availability.timeZone, truncated, requestId };
+      return { answer, sources: [], serviceId: service.id, slots, timeZone: availability.timeZone, truncated, requestId };
     }
     if (name === "list_services") {
       const catalog = await listActiveServices(actor);

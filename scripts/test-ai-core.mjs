@@ -108,8 +108,8 @@ try {
   }
   expect(ready, "Next.js server did not become ready");
 
-  async function api(path, { method = "GET", cookie, org, body } = {}) {
-    return fetch(`${origin}${path}`, { method, headers: { ...(cookie ? { cookie } : {}), ...(org ? { "x-organization-id": org } : {}), ...(body ? { "content-type": "application/json" } : {}), ...(method === "GET" ? {} : { origin }) }, body: body ? JSON.stringify(body) : undefined });
+  async function api(path, { method = "GET", cookie, org, body, extraHeaders = {} } = {}) {
+    return fetch(`${origin}${path}`, { method, headers: { ...(cookie ? { cookie } : {}), ...(org ? { "x-organization-id": org } : {}), ...(body ? { "content-type": "application/json" } : {}), ...(method === "GET" ? {} : { origin }), ...extraHeaders }, body: body ? JSON.stringify(body) : undefined });
   }
   async function signUp(name) {
     const response = await api("/api/auth/sign-up/email", { method: "POST", body: { name, email: `${name}-${randomBytes(5).toString("hex")}@example.invalid`, password: randomBytes(20).toString("base64url") } });
@@ -219,7 +219,7 @@ try {
   const beforeSlotCalls = providerCalls;
   const slotResult = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: slotQuestion });
   const slotAnswer = await slotResult.json();
-  expect(slotResult.status === 200 && slotAnswer.slots.length === 12 && slotAnswer.truncated === true &&
+  expect(slotResult.status === 200 && slotAnswer.serviceId === serviceId && slotAnswer.slots.length === 12 && slotAnswer.truncated === true &&
     slotAnswer.timeZone === "Europe/Rome" && slotAnswer.answer.includes("La disponibilità può cambiare") &&
     slotAnswer.slots.every((slot) => slot.staffId === staffId) && providerCalls === beforeSlotCalls + 1,
   "Chat availability was not bounded, tenant-scoped, or server-owned");
@@ -246,6 +246,38 @@ try {
     "Availability tool accepted tenant arguments");
   expect((await testDb.query("SELECT count(*)::int AS count FROM app.appointments WHERE organization_id = $1", [orgA.id])).rows[0].count === 0,
     "Availability tool created an appointment");
+  const selectedSlot = slotAnswer.slots[0];
+  const bookingBody = { serviceId: slotAnswer.serviceId, staffId: selectedSlot.staffId, startsAt: selectedSlot.startsAt,
+    customer: { name: "Cliente chat", contact: "cliente@example.invalid" }, confirmed: true };
+  const bookingKey = randomBytes(16).toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+  const bookingPath = "/api/v1/booking/appointments";
+  const bookingHeaders = { "idempotency-key": bookingKey };
+  const missingConfirmation = await api(bookingPath, { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: { ...bookingBody, confirmed: false }, extraHeaders: bookingHeaders });
+  expect(missingConfirmation.status === 422 && (await missingConfirmation.json()).code === "invalid_booking",
+    "Chat slot could be booked without explicit confirmation");
+  const deniedMemberBooking = await api(bookingPath, { method: "POST", cookie: carol.cookie, org: orgA.id,
+    body: bookingBody, extraHeaders: bookingHeaders });
+  expect(deniedMemberBooking.status === 403 && (await deniedMemberBooking.json()).code === "forbidden",
+    "Member booked a chat slot");
+  const deniedTenantBooking = await api(bookingPath, { method: "POST", cookie: bob.cookie, org: orgA.id,
+    body: bookingBody, extraHeaders: bookingHeaders });
+  expect(deniedTenantBooking.status === 404 && (await deniedTenantBooking.json()).code === "organization_not_found",
+    "Other tenant booked a chat slot");
+  const bookedFromChat = await api(bookingPath, { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: bookingBody, extraHeaders: bookingHeaders });
+  const bookingResult = await bookedFromChat.json();
+  expect(bookedFromChat.status === 201 && bookingResult.appointment.startsAt === selectedSlot.startsAt,
+    "Confirmed chat slot did not become an appointment");
+  const bookingReplay = await api(bookingPath, { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: bookingBody, extraHeaders: bookingHeaders });
+  expect(bookingReplay.status === 200 && (await bookingReplay.json()).appointment.id === bookingResult.appointment.id,
+    "Chat booking retry duplicated or changed the appointment");
+  const bookingCount = await testDb.query(`SELECT count(*)::int AS appointments,
+    (SELECT count(*)::int FROM app.outbox_events WHERE organization_id = $1) AS outbox
+    FROM app.appointments WHERE organization_id = $1`, [orgA.id]);
+  expect(bookingCount.rows[0].appointments === 1 && bookingCount.rows[0].outbox === 1,
+    "Chat booking did not commit exactly one appointment and outbox event");
 
   const chat = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { question: "Quali sono gli orari di apertura?" } });
   expect(chat.status === 200, `Grounded chat failed: ${chat.status}`);

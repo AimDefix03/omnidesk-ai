@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -26,6 +27,9 @@ const bookingIpHashKey = randomBytes(32).toString("hex");
 let adminConnected = false;
 let server;
 let browser;
+let provider;
+let chatDay = "";
+let providerCalls = 0;
 
 async function freePort() {
   const listener = createServer();
@@ -59,6 +63,20 @@ try {
   });
   if (migrated.error || migrated.status !== 0) throw new Error("Could not migrate test database");
 
+  const providerPort = await freePort();
+  provider = createHttpServer(async (request, response) => {
+    providerCalls += 1;
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    assert(request.url === "/v1/responses" && input.tool_choice === "required" && chatDay,
+      "Unexpected provider request in dashboard test");
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ output: [{ type: "function_call", name: "find_available_slots", call_id: "dashboard_call",
+      arguments: JSON.stringify({ serviceName: "Taglio prova", day: chatDay }) }], usage: { input_tokens: 10, output_tokens: 5 } }));
+  });
+  await new Promise((resolve) => provider.listen(providerPort, "127.0.0.1", resolve));
+
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
@@ -70,6 +88,9 @@ try {
       BETTER_AUTH_URL: origin,
       AUTH_VERIFICATION_MODE: "off",
       AUTH_RATE_LIMIT_ENABLED: "false",
+      OPENAI_API_KEY: "test-only-key",
+      OPENAI_BASE_URL: `http://127.0.0.1:${providerPort}/v1`,
+      OPENAI_MODEL: "gpt-6-luna",
       PUBLIC_BOOKING_ENABLED: "true",
       PUBLIC_BOOKING_PROXY_SECRET: bookingProxySecret,
       PUBLIC_BOOKING_IP_HASH_KEY: bookingIpHashKey,
@@ -219,6 +240,23 @@ try {
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Annulla", exact: true }).click();
   await page.getByRole("status").getByText("Appuntamento annullato nel database.").waitFor();
+  chatDay = monday;
+  await page.goto(`${origin}/dashboard/ai?org=${secondOrg.id}`);
+  await page.getByRole("heading", { name: "Assistente informativo" }).waitFor();
+  await page.getByRole("textbox", { name: "Domanda" }).fill(`Slot Taglio prova ${monday}`);
+  await page.getByRole("button", { name: "Chiedi all’assistente" }).click();
+  await page.getByRole("heading", { name: "Prenota uno slot" }).waitFor();
+  assert(providerCalls === 1, "Chat availability made an unexpected provider call");
+  await assertAccessible(page, "chat booking form mobile");
+  await page.getByLabel("Nome cliente").fill("Cliente dalla chat");
+  await page.getByLabel("Contatto cliente").fill("chat-browser@example.invalid");
+  await page.getByRole("button", { name: "Conferma prenotazione" }).click();
+  await page.getByRole("status").getByText("Prenotazione confermata", { exact: false }).waitFor();
+  const chatBooking = await testDb.query("SELECT count(*)::int AS count FROM app.appointments WHERE organization_id = $1 AND customer_name = $2 AND status = 'confirmed'", [secondOrg.id, "Cliente dalla chat"]);
+  assert(chatBooking.rows[0].count === 1, "Chat booking was not confirmed in the database");
+  await assertAccessible(page, "chat booking confirmed mobile");
+  await page.goto(`${origin}/dashboard/booking/appointments?org=${secondOrg.id}`);
+  await page.getByRole("heading", { name: "Disponibilità e appuntamenti" }).waitFor();
   await page.getByRole("button", { name: "Crea link" }).click();
   const publicUrl = await page.getByLabel("Conserva e condividi questo link").inputValue();
   assert(publicUrl.startsWith(`${origin}/book/`), "Public booking link not shown");
@@ -257,6 +295,7 @@ try {
   console.log("Dashboard e2e: login, tenant switch/deny, empty state, logout, mobile and axe passed");
 } finally {
   await browser?.close().catch(() => undefined);
+  if (provider) await new Promise((resolve) => provider.close(resolve));
   if (server && server.exitCode === null) {
     server.kill("SIGTERM");
     await Promise.race([new Promise((resolve) => server.once("exit", resolve)), delay(5000)]);
