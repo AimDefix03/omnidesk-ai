@@ -42,10 +42,10 @@ export async function createResponse(input: Record<string, unknown>): Promise<Pr
   }
 }
 
-export function oneLookupCall(response: ProviderResponse): { callId: string } {
+export function oneReadCall(response: ProviderResponse): { callId: string; name: "lookup_business_info" | "list_services" } {
   const calls = response.output?.filter((item) => item.type === "function_call") ?? [];
-  if (calls.length !== 1 || calls[0].name !== "lookup_business_info" || !calls[0].call_id) {
-    throw new ApiError(502, "ai_invalid_tool_call", "AI provider did not request the allowed lookup tool");
+  if (calls.length !== 1 || !["lookup_business_info", "list_services"].includes(calls[0].name ?? "") || !calls[0].call_id) {
+    throw new ApiError(502, "ai_invalid_tool_call", "AI provider did not request an allowed read tool");
   }
   try {
     const args = JSON.parse(calls[0].arguments ?? "{}");
@@ -53,7 +53,7 @@ export function oneLookupCall(response: ProviderResponse): { callId: string } {
   } catch {
     throw new ApiError(502, "ai_invalid_tool_call", "AI provider requested invalid tool arguments");
   }
-  return { callId: calls[0].call_id };
+  return { callId: calls[0].call_id, name: calls[0].name as "lookup_business_info" | "list_services" };
 }
 
 export function outputText(response: ProviderResponse): string {

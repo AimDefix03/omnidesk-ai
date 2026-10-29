@@ -64,10 +64,15 @@ try {
     const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     expect(request.url === "/v1/responses", "Unexpected provider path");
     expect(input.store === false && input.model === "gpt-6-luna", "Provider bounds missing");
+    expect(input.tools?.map((tool) => tool.name).join(",") === "lookup_business_info,list_services", "Unexpected tool allowlist");
     let result;
     if (input.tool_choice === "required") {
       const question = input.input.find((item) => item.role === "user")?.content;
-      result = { output: [{ type: "function_call", name: question === "tool_non_autorizzato" ? "create_booking" : "lookup_business_info", call_id: "call_test", arguments: "{}" }], usage: { input_tokens: 10, output_tokens: 5 } };
+      const name = question === "tool_non_autorizzato" ? "create_booking" :
+        question === "Quali servizi offrite?" ? "list_services" : "lookup_business_info";
+      result = { output: [{ type: "function_call", name, call_id: "call_test",
+        arguments: question === "tool_argomenti_invalidi" ? '{"organizationId":"not-authorized"}' : "{}" }],
+      usage: { input_tokens: 10, output_tokens: 5 } };
     } else {
       expect(input.tool_choice === "none", "Additional tool use was not disabled");
       const toolOutput = input.input.find((item) => item.type === "function_call_output");
@@ -147,6 +152,51 @@ try {
   const visible = await api("/api/v1/knowledge", { cookie: carol.cookie, org: orgA.id });
   expect((await visible.json()).documents.length === 1, "Member did not see published source");
 
+  const serviceA = await api("/api/v1/booking/services", { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: { name: "Taglio capelli", durationMinutes: 30, priceCents: 2500 } });
+  expect(serviceA.status === 201, "Tenant A service creation failed");
+  const inactiveA = await api("/api/v1/booking/services", { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: { name: "Servizio inattivo", durationMinutes: 30, priceCents: 1000 } });
+  expect(inactiveA.status === 201, "Inactive service fixture creation failed");
+  await testDb.query("UPDATE app.services SET active = false WHERE id = $1 AND organization_id = $2",
+    [(await inactiveA.json()).service.id, orgA.id]);
+  const catalogQuestion = { question: "Quali servizi offrite?" };
+  const emptyCatalog = await api("/api/v1/ai/chat", { method: "POST", cookie: bob.cookie, org: orgB.id, body: catalogQuestion });
+  const emptyCatalogAnswer = await emptyCatalog.json();
+  expect(emptyCatalog.status === 200 && emptyCatalogAnswer.services.length === 0 &&
+    emptyCatalogAnswer.answer.includes("Non ci sono servizi attivi"), "Empty service catalog was not reported safely");
+  const serviceB = await api("/api/v1/booking/services", { method: "POST", cookie: bob.cookie, org: orgB.id,
+    body: { name: "Servizio privato B", durationMinutes: 45, priceCents: 4000 } });
+  expect(serviceB.status === 201, "Tenant B service creation failed");
+  const callsBeforeCatalog = providerCalls;
+  const catalogA = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: catalogQuestion });
+  expect(catalogA.status === 200, `Service catalog chat failed: ${catalogA.status}`);
+  const catalogAnswer = await catalogA.json();
+  expect(catalogAnswer.answer.includes("Taglio capelli") && catalogAnswer.answer.includes("25,00") &&
+    !catalogAnswer.answer.includes("Servizio inattivo") && !catalogAnswer.answer.includes("Servizio privato B"),
+  "Service catalog answer included inactive or foreign data");
+  expect(catalogAnswer.services.length === 1 && catalogAnswer.services[0].name === "Taglio capelli" &&
+    catalogAnswer.sources.length === 0 && catalogAnswer.truncated === false && providerCalls === callsBeforeCatalog + 1,
+  "Service catalog was not server-owned or was sent back to the provider");
+  const memberCatalog = await api("/api/v1/ai/chat", { method: "POST", cookie: carol.cookie, org: orgA.id, body: catalogQuestion });
+  expect(memberCatalog.status === 200 && (await memberCatalog.json()).services.length === 1,
+    "Member could not read own active services");
+  const catalogB = await api("/api/v1/ai/chat", { method: "POST", cookie: bob.cookie, org: orgB.id, body: catalogQuestion });
+  const catalogBAnswer = await catalogB.json();
+  expect(catalogB.status === 200 && catalogBAnswer.services.length === 1 &&
+    catalogBAnswer.services[0].name === "Servizio privato B" && !catalogBAnswer.answer.includes("Taglio capelli"),
+  "Other tenant received the wrong catalog");
+  const callsBeforeCatalogDeny = providerCalls;
+  expect((await api("/api/v1/ai/chat", { method: "POST", cookie: bob.cookie, org: orgA.id, body: catalogQuestion })).status === 404 &&
+    providerCalls === callsBeforeCatalogDeny, "Cross-tenant catalog question reached the provider");
+  await testDb.query(`INSERT INTO app.services (organization_id, name, duration_minutes, price_cents, created_by_user_id)
+    SELECT $1, 'Servizio extra ' || lpad(i::text, 2, '0'), 15, 500, $2 FROM generate_series(1, 12) AS i`,
+  [orgA.id, alice.id]);
+  const truncatedCatalog = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: catalogQuestion });
+  const truncatedAnswer = await truncatedCatalog.json();
+  expect(truncatedCatalog.status === 200 && truncatedAnswer.services.length === 12 && truncatedAnswer.truncated === true &&
+    truncatedAnswer.answer.includes("Elenco parziale"), "Large catalog was not bounded");
+
   const chat = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { question: "Quali sono gli orari di apertura?" } });
   expect(chat.status === 200, `Grounded chat failed: ${chat.status}`);
   const answer = await chat.json();
@@ -155,6 +205,9 @@ try {
   expect(bobChat.status === 200 && (await bobChat.json()).sources.length === 0, "Other tenant saw Alice source");
   const invalidTool = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { question: "tool_non_autorizzato" } });
   expect(invalidTool.status === 502 && (await invalidTool.json()).code === "ai_invalid_tool_call", "Unknown tool was not denied");
+  const invalidArguments = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { question: "tool_argomenti_invalidi" } });
+  expect(invalidArguments.status === 502 && (await invalidArguments.json()).code === "ai_invalid_tool_call",
+    "Tool arguments were not denied");
   const callsBeforeLimit = providerCalls;
   await testDb.query("UPDATE app.ai_daily_usage SET request_count = 25 WHERE organization_id = $1", [orgA.id]);
   const limited = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { question: "Orari?" } });
@@ -169,10 +222,12 @@ try {
     if (error.code !== "23503") throw error;
   }
   const aliceBeforeDenials = (await testDb.query("SELECT request_count FROM app.app_user_limits WHERE user_id = $1", [alice.id])).rows[0].request_count;
+  const carolBeforeDenials = (await testDb.query("SELECT request_count FROM app.app_user_limits WHERE user_id = $1", [carol.id])).rows[0].request_count;
   expect((await api("/api/v1/knowledge", { method: "POST", cookie: carol.cookie, org: orgA.id, body: { title: "No", body: "No" } })).status === 403, "Member bypassed knowledge role check");
   expect((await api("/api/v1/organizations/current/memberships", { method: "POST", cookie: alice.cookie, org: orgB.id, body: { userId: carol.id, role: "member" } })).status === 404, "Cross-tenant member write was not denied");
   expect((await testDb.query("SELECT request_count FROM app.app_user_limits WHERE user_id = $1", [alice.id])).rows[0].request_count === aliceBeforeDenials, "Cross-tenant denial consumed user quota");
-  expect(!(await testDb.query("SELECT 1 FROM app.app_user_limits WHERE user_id = $1", [carol.id])).rows.length, "Role denial consumed user quota");
+  expect((await testDb.query("SELECT request_count FROM app.app_user_limits WHERE user_id = $1", [carol.id])).rows[0].request_count === carolBeforeDenials,
+    "Role denial consumed user quota");
 
   await testDb.query("UPDATE app.app_user_limits SET request_count = 59 WHERE user_id = $1", [alice.id]);
   const simultaneous = await Promise.all([

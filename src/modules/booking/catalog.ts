@@ -59,6 +59,21 @@ export async function listCatalog(actor: ActorContext) {
   };
 }
 
+export async function listActiveServices(actor: ActorContext) {
+  const result = await getPool().query<ServiceRow>(
+    `SELECT id, name, duration_minutes, price_cents, active FROM app.services v
+      WHERE v.organization_id = $1 AND v.active
+        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = v.organization_id AND m.user_id = $2)
+      ORDER BY v.name, v.id LIMIT 13`,
+    [actor.organizationId, actor.userId],
+  );
+  return {
+    services: result.rows.slice(0, 12).map((row) => ({ id: row.id, name: row.name,
+      durationMinutes: row.duration_minutes, priceCents: row.price_cents })),
+    truncated: result.rows.length > 12,
+  };
+}
+
 export async function createService(actor: ActorContext, input: ReturnType<typeof parseService>) {
   requireRole(actor, ["owner", "admin"]);
   const result = await getPool().query<ServiceRow>(
