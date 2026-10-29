@@ -90,6 +90,20 @@ try {
     assert.equal(error.code, 78, "Backup preflight did not reject unsafe permissions");
     assert(String(error.stderr).includes("BACKUP_DIR must have mode 0700"));
   }
+  try {
+    await docker("run", "--rm", "-e", "BACKUP_DB_HOST=127.0.0.1", "-e", "BACKUP_DB_PORT=5432",
+      "-e", "BACKUP_DB_USER=unused", "-e", "BACKUP_DB_NAME=unused", "-e", "PGPASSWORD=unused",
+      "-e", "BACKUP_DIR=/tmp/other-owner", image, "sh", "-c",
+      "mkdir -p /tmp/other-owner && chown 70:70 /tmp/other-owner && chmod 700 /tmp/other-owner && /usr/local/bin/backup-postgres.sh");
+    assert.fail("Backup preflight accepted a directory owned by another user");
+  } catch (error) {
+    assert.equal(error.code, 78, "Backup preflight did not reject wrong ownership");
+    assert(String(error.stderr).includes("BACKUP_DIR must be owned by the backup process user"));
+  }
+  await docker("run", "--rm", "-e", "BACKUP_DB_HOST=127.0.0.1", "-e", "BACKUP_DB_PORT=1",
+    "-e", "BACKUP_DB_USER=unused", "-e", "BACKUP_DB_NAME=unused", "-e", "PGPASSWORD=backup-test-password-sentinel",
+    "-e", "BACKUP_DIR=/tmp/failed-backup", image, "sh", "-c",
+    "mkdir -m 700 /tmp/failed-backup; if /usr/local/bin/backup-postgres.sh >/tmp/failed.log 2>&1; then exit 1; fi; grep -q 'pg_dump: error:' /tmp/failed.log && test -z \"$(ls -A /tmp/failed-backup)\" && ! grep -q 'Backup created:' /tmp/failed.log && ! grep -q 'backup-test-password-sentinel' /tmp/failed.log");
   await docker("volume", "create", volume);
   await docker("run", "-d", "--name", container, "--add-host", "host.docker.internal:host-gateway",
     "-v", `${volume}:/backup`, "-e", "BACKUP_DB_HOST=host.docker.internal",

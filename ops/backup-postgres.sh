@@ -16,6 +16,7 @@ case "$BACKUP_DB_PORT" in *[!0-9]*|'') fail "BACKUP_DB_PORT must be numeric" ;; 
 case "$BACKUP_DIR" in /*) ;; *) fail "BACKUP_DIR must be absolute" ;; esac
 [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] || fail "BACKUP_DIR must be an existing directory, not a symlink"
 [ "$(stat -c %a "$BACKUP_DIR")" = 700 ] || fail "BACKUP_DIR must have mode 0700"
+[ "$(stat -c %u "$BACKUP_DIR")" = "$(id -u)" ] || fail "BACKUP_DIR must be owned by the backup process user"
 
 umask 077
 partial=$(mktemp "$BACKUP_DIR/.partial.XXXXXXXX")
