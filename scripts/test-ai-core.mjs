@@ -204,6 +204,64 @@ try {
   const memberCatalog = await api("/api/v1/ai/chat", { method: "POST", cookie: carol.cookie, org: orgA.id, body: catalogQuestion });
   expect(memberCatalog.status === 200 && (await memberCatalog.json()).services.length === 1,
     "Member could not read own active services");
+  const missingInfo = await api("/api/v1/ai/chat", { method: "POST", cookie: carol.cookie, org: orgA.id,
+    body: { question: "Tema senza risposta" } });
+  const missingAnswer = await missingInfo.json();
+  expect(missingInfo.status === 200 && missingAnswer.helpAvailable === true && missingAnswer.sources.length === 0,
+    "Missing knowledge did not offer internal support");
+  const helpBody = { requestId: missingAnswer.requestId };
+  const helpCreated = await api("/api/v1/ai/help", { method: "POST", cookie: carol.cookie, org: orgA.id, body: helpBody });
+  const helpCreatedBody = await helpCreated.json();
+  expect(helpCreated.status === 201 && helpCreatedBody.request.requestId === missingAnswer.requestId,
+    "Member could not register a help request");
+  const helpId = helpCreatedBody.request.id;
+  const helpReplay = await api("/api/v1/ai/help", { method: "POST", cookie: carol.cookie, org: orgA.id, body: helpBody });
+  expect(helpReplay.status === 200 && (await helpReplay.json()).request.id === helpId,
+    "Help request retry created a duplicate");
+  expect((await api("/api/v1/ai/help", { cookie: carol.cookie, org: orgA.id })).status === 403,
+    "Member could read the support inbox");
+  expect((await api("/api/v1/ai/help", { cookie: bob.cookie, org: orgA.id })).status === 404,
+    "Other tenant read the support inbox");
+  const foreignHelp = await api("/api/v1/ai/help", { method: "POST", cookie: bob.cookie, org: orgB.id, body: helpBody });
+  expect(foreignHelp.status === 404 && (await foreignHelp.json()).code === "ai_request_not_found",
+    "Other tenant reused a foreign AI request for support");
+  const helpList = await api("/api/v1/ai/help", { cookie: alice.cookie, org: orgA.id });
+  const listedHelp = await helpList.json();
+  expect(helpList.status === 200 && listedHelp.requests.length === 1 &&
+    listedHelp.requests[0].id === helpId && listedHelp.requests[0].requesterUserId === carol.id,
+    "Owner did not see the tenant support request");
+  expect(!JSON.stringify(listedHelp).includes("Tema senza risposta"), "Support inbox exposed the original question");
+  const memberPage = await api(`/dashboard/ai/help?org=${orgA.id}`, { cookie: carol.cookie });
+  expect(!(await memberPage.text()).includes(helpId), "Member saw support dashboard data");
+  const foreignPage = await api(`/dashboard/ai/help?org=${orgA.id}`, { cookie: bob.cookie });
+  expect(!(await foreignPage.text()).includes(helpId), "Other tenant saw support dashboard data");
+  expect((await api(`/api/v1/ai/help/${helpId}`, { method: "PATCH", cookie: carol.cookie, org: orgA.id,
+    body: { status: "resolved" } })).status === 403, "Member resolved a support request");
+  expect((await api(`/api/v1/ai/help/${helpId}`, { method: "PATCH", cookie: bob.cookie, org: orgB.id,
+    body: { status: "resolved" } })).status === 404, "Other tenant resolved a support request");
+  const helpResolved = await api(`/api/v1/ai/help/${helpId}`, { method: "PATCH", cookie: alice.cookie, org: orgA.id,
+    body: { status: "resolved" } });
+  expect(helpResolved.status === 200 && (await helpResolved.json()).request.status === "resolved",
+    "Owner could not resolve a support request");
+  expect((await api(`/api/v1/ai/help/${helpId}`, { method: "PATCH", cookie: alice.cookie, org: orgA.id,
+    body: { status: "resolved" } })).status === 200, "Resolving support twice was not idempotent");
+  expect((await api("/api/v1/ai/help", { cookie: alice.cookie, org: orgA.id }).then((response) => response.json())).requests.length === 0,
+    "Resolved support request remained in the open inbox");
+  expect((await testDb.query("SELECT count(*)::int AS count FROM app.ai_help_requests WHERE organization_id = $1", [orgA.id])).rows[0].count === 1,
+    "Support request was duplicated");
+  try {
+    await runtimeDb.query("INSERT INTO app.ai_help_requests (organization_id, requester_user_id, ai_request_id) VALUES ($1, $2, $3)",
+      [orgA.id, carol.id, emptyCatalogAnswer.requestId]);
+    throw new Error("Support request FK accepted an audit from another tenant");
+  } catch (error) {
+    if (error.code !== "23503") throw error;
+  }
+  try {
+    await runtimeDb.query("DELETE FROM app.ai_help_requests WHERE id = $1", [helpId]);
+    throw new Error("Runtime role deleted a support request");
+  } catch (error) {
+    if (error.code !== "42501") throw error;
+  }
   const catalogB = await api("/api/v1/ai/chat", { method: "POST", cookie: bob.cookie, org: orgB.id, body: catalogQuestion });
   const catalogBAnswer = await catalogB.json();
   expect(catalogB.status === 200 && catalogBAnswer.services.length === 1 &&
@@ -368,10 +426,12 @@ try {
     ["/api/v1/knowledge", orgA.id, { title: "Limited", body: "Limited" }],
     [`/api/v1/knowledge/${document.id}`, orgA.id, { status: "draft" }],
     ["/api/v1/ai/chat", orgA.id, { question: "Orari?" }],
+    ["/api/v1/ai/help", orgA.id, { requestId: missingAnswer.requestId }],
+    [`/api/v1/ai/help/${helpId}`, orgA.id, { status: "resolved" }],
   ];
   const callsAtLimit = providerCalls;
   for (const [path, org, body] of limitedRoutes) {
-    const response = await api(path, { method: path.includes(`/knowledge/${document.id}`) ? "PATCH" : "POST", cookie: alice.cookie, org, body });
+    const response = await api(path, { method: path.includes(`/knowledge/${document.id}`) || path.includes(`/ai/help/${helpId}`) ? "PATCH" : "POST", cookie: alice.cookie, org, body });
     expect(response.status === 429 && (await response.json()).code === "app_user_rate_limited", `User limit missing on ${path}`);
   }
   expect(providerCalls === callsAtLimit, "User-limited request reached provider");

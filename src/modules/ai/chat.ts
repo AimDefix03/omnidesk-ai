@@ -84,7 +84,7 @@ export async function answerQuestion(actor: ActorContext, question: string) {
       if (!service) {
         const answer = "Non trovo un servizio attivo con questo nome esatto. Indica il nome del servizio nel catalogo e una data precisa.";
         await finishAiRequest(actor, requestId, { status: "succeeded", sourceCount, toolCalls, inputTokens, outputTokens });
-        return { answer, sources: [], requestId };
+        return { answer, sources: [], helpAvailable: true, requestId };
       }
       let query: ReturnType<typeof parseAvailabilityQuery>;
       try {
@@ -104,7 +104,8 @@ export async function answerQuestion(actor: ActorContext, question: string) {
       const answer = slots.length ? `Slot disponibili per ${safeName} il ${call.args.day} (${availability.timeZone}):\n${lines.join("\n")}${truncated ? "\nElenco parziale: consulta il calendario per gli altri slot." : ""}\nLa disponibilità può cambiare prima della conferma.` :
         `Non risultano slot disponibili per ${safeName} il ${call.args.day} (${availability.timeZone}).`;
       await finishAiRequest(actor, requestId, { status: "succeeded", sourceCount, toolCalls, inputTokens, outputTokens });
-      return { answer, sources: [], serviceId: service.id, slots, timeZone: availability.timeZone, truncated, requestId };
+      return { answer, sources: [], serviceId: service.id, slots, timeZone: availability.timeZone,
+        truncated, helpAvailable: slots.length === 0, requestId };
     }
     if (name === "list_services") {
       const catalog = await listActiveServices(actor);
@@ -115,13 +116,15 @@ export async function answerQuestion(actor: ActorContext, question: string) {
       const answer = lines.length ? `Servizi attivi:\n${lines.join("\n")}${catalog.truncated ? "\nElenco parziale: consulta il catalogo per gli altri servizi." : ""}` :
         "Non ci sono servizi attivi nel catalogo di questa organizzazione.";
       await finishAiRequest(actor, requestId, { status: "succeeded", sourceCount, toolCalls, inputTokens, outputTokens });
-      return { answer, sources: [], services: catalog.services, truncated: catalog.truncated, requestId };
+      return { answer, sources: [], services: catalog.services, truncated: catalog.truncated,
+        helpAvailable: catalog.services.length === 0, requestId };
     }
     const sources = await lookupBusinessInfo(actor, question);
     sourceCount = sources.length;
     if (!sources.length) {
       await finishAiRequest(actor, requestId, { status: "succeeded", sourceCount, toolCalls, inputTokens, outputTokens });
-      return { answer: "Non trovo informazioni pubblicate sufficienti per rispondere. Chiedi al team di aggiungere una fonte approvata.", sources, requestId };
+      return { answer: "Non trovo informazioni pubblicate sufficienti per rispondere. Puoi inviare una richiesta al team.",
+        sources, helpAvailable: true, requestId };
     }
     const second = await createResponse({
       model,

@@ -73,9 +73,10 @@ try {
       "Unexpected provider request in dashboard test");
     const question = input.input.find((item) => item.role === "user")?.content;
     const clarify = question === "Vorrei prenotare";
+    const help = question === "Tema senza risposta";
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ output: [{ type: "function_call", name: clarify ? "clarify_booking_request" : "find_available_slots", call_id: "dashboard_call",
-      arguments: clarify ? "{}" : JSON.stringify({ serviceName: "Taglio prova", day: chatDay }) }], usage: { input_tokens: 10, output_tokens: 5 } }));
+    response.end(JSON.stringify({ output: [{ type: "function_call", name: clarify ? "clarify_booking_request" : help ? "lookup_business_info" : "find_available_slots", call_id: "dashboard_call",
+      arguments: clarify || help ? "{}" : JSON.stringify({ serviceName: "Taglio prova", day: chatDay }) }], usage: { input_tokens: 10, output_tokens: 5 } }));
   });
   await new Promise((resolve) => provider.listen(providerPort, "127.0.0.1", resolve));
 
@@ -245,6 +246,19 @@ try {
   chatDay = monday;
   await page.goto(`${origin}/dashboard/ai?org=${secondOrg.id}`);
   await page.getByRole("heading", { name: "Assistente informativo" }).waitFor();
+  await page.getByRole("textbox", { name: "Domanda" }).fill("Tema senza risposta");
+  await page.getByRole("button", { name: "Chiedi all’assistente" }).click();
+  await page.getByRole("button", { name: "Chiedi supporto al team" }).waitFor();
+  await page.getByRole("button", { name: "Chiedi supporto al team" }).click();
+  await page.getByRole("status").getByText("Richiesta registrata", { exact: false }).waitFor();
+  assert((await testDb.query("SELECT count(*)::int AS count FROM app.ai_help_requests WHERE organization_id = $1 AND status = 'open'", [secondOrg.id])).rows[0].count === 1,
+    "Support request was not saved in the tenant");
+  await page.getByRole("link", { name: "Richieste di supporto" }).click();
+  await page.getByRole("heading", { name: "Richieste di supporto" }).waitFor();
+  await page.getByText(alice.email).waitFor();
+  await page.getByRole("button", { name: "Segna come gestita" }).click();
+  await page.getByText("Nessuna richiesta aperta.").waitFor();
+  await page.goto(`${origin}/dashboard/ai?org=${secondOrg.id}`);
   await page.getByRole("textbox", { name: "Domanda" }).fill("Vorrei prenotare");
   await page.getByRole("button", { name: "Chiedi all’assistente" }).click();
   await page.getByText("Per cercare uno slot, indica il nome esatto", { exact: false }).waitFor();
@@ -253,7 +267,7 @@ try {
   await page.getByRole("textbox", { name: "Domanda" }).fill(`Slot Taglio prova ${monday}`);
   await page.getByRole("button", { name: "Chiedi all’assistente" }).click();
   await page.getByRole("heading", { name: "Prenota uno slot" }).waitFor();
-  assert(providerCalls === 2, "Chat clarification or availability made an unexpected provider call");
+  assert(providerCalls === 3, "Chat help, clarification or availability made an unexpected provider call");
   await assertAccessible(page, "chat booking form mobile");
   await page.getByLabel("Nome cliente").fill("Cliente dalla chat");
   await page.getByLabel("Contatto cliente").fill("chat-browser@example.invalid");
