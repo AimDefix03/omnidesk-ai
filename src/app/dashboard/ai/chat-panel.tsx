@@ -35,12 +35,12 @@ export function ChatPanel({ organizationId, publishedCount }: { organizationId: 
     }
   }
   return <div className="chat-layout">
-    <section className="tool-panel" aria-labelledby="ask-title"><h2 id="ask-title">Fai una domanda</h2><p className="muted">{publishedCount} {publishedCount === 1 ? "fonte pubblicata" : "fonti pubblicate"} disponibili. Nessun dato viene inventato se manca una fonte pertinente.</p>
-      <form className="form-stack knowledge-form" onSubmit={submit}><label>Domanda <textarea name="question" rows={4} maxLength={1000} required placeholder="Per esempio: Quali sono gli orari di apertura?" /></label>
+    <section className="tool-panel" aria-labelledby="ask-title"><h2 id="ask-title">Fai una domanda</h2><p className="muted">Puoi chiedere informazioni sui servizi o sugli slot liberi indicando servizio e data. {publishedCount} {publishedCount === 1 ? "fonte pubblicata" : "fonti pubblicate"} disponibili per le altre domande.</p>
+      <form className="form-stack knowledge-form" onSubmit={submit}><label>Domanda <textarea name="question" rows={4} maxLength={1000} required placeholder="Per esempio: Quali slot liberi ci sono per Taglio capelli il 2026-11-05?" /></label>
         {error && <p className="form-error" role="alert">{error}</p>}
-        <button className="button button-primary" type="submit" disabled={pending || publishedCount === 0}>{pending ? "Sto cercando nelle fonti…" : "Chiedi all’assistente"}</button>
+        <button className="button button-primary" type="submit" disabled={pending}>{pending ? "Sto cercando…" : "Chiedi all’assistente"}</button>
       </form>
     </section>
-    <section className="tool-panel chat-result" aria-label="Risposta" aria-live="polite">{result ? <><p className="section-kicker">Risposta</p><p className="answer-text">{result.answer}</p><h3>Fonti consultate</h3>{result.sources.length ? <ol>{result.sources.map((source) => <li key={source.id}>{source.title} · revisione {source.revision}</li>)}</ol> : <p className="muted">Nessuna fonte pertinente.</p>}<p className="request-reference">Riferimento richiesta: {result.requestId}</p></> : <div className="chat-placeholder"><span className="empty-glyph" aria-hidden="true">✦</span><p>La risposta e le fonti appariranno qui.</p></div>}</section>
+    <section className="tool-panel chat-result" aria-label="Risposta" aria-live="polite">{result ? <><p className="section-kicker">Risposta</p><p className="answer-text">{result.answer}</p>{result.sources.length > 0 && <><h3>Fonti consultate</h3><ol>{result.sources.map((source) => <li key={source.id}>{source.title} · revisione {source.revision}</li>)}</ol></>}<p className="request-reference">Riferimento richiesta: {result.requestId}</p></> : <div className="chat-placeholder"><span className="empty-glyph" aria-hidden="true">✦</span><p>La risposta apparirà qui.</p></div>}</section>
   </div>;
 }

@@ -24,6 +24,7 @@ let adminConnected = false;
 let server;
 let provider;
 let providerCalls = 0;
+const slotDay = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
 
 function expect(condition, message) {
   if (!condition) throw new Error(message);
@@ -64,14 +65,18 @@ try {
     const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     expect(request.url === "/v1/responses", "Unexpected provider path");
     expect(input.store === false && input.model === "gpt-6-luna", "Provider bounds missing");
-    expect(input.tools?.map((tool) => tool.name).join(",") === "lookup_business_info,list_services", "Unexpected tool allowlist");
+    expect(input.tools?.map((tool) => tool.name).join(",") === "lookup_business_info,list_services,find_available_slots", "Unexpected tool allowlist");
     let result;
     if (input.tool_choice === "required") {
       const question = input.input.find((item) => item.role === "user")?.content;
       const name = question === "tool_non_autorizzato" ? "create_booking" :
-        question === "Quali servizi offrite?" ? "list_services" : "lookup_business_info";
+        question === "Quali servizi offrite?" ? "list_services" :
+          question?.startsWith("Slot ") ? "find_available_slots" : "lookup_business_info";
       result = { output: [{ type: "function_call", name, call_id: "call_test",
-        arguments: question === "tool_argomenti_invalidi" ? '{"organizationId":"not-authorized"}' : "{}" }],
+        arguments: question === "tool_argomenti_invalidi" ? '{"organizationId":"not-authorized"}' :
+          name === "find_available_slots" ? JSON.stringify({ serviceName: question.includes("sconosciuto") ? "Servizio sconosciuto" : "Taglio capelli",
+            day: question.includes("data_errata") ? "2000-01-01" : slotDay,
+            ...(question.includes("tenant_falso") ? { organizationId: "not-authorized" } : {}) }) : "{}" }],
       usage: { input_tokens: 10, output_tokens: 5 } };
     } else {
       expect(input.tool_choice === "none", "Additional tool use was not disabled");
@@ -196,6 +201,51 @@ try {
   const truncatedAnswer = await truncatedCatalog.json();
   expect(truncatedCatalog.status === 200 && truncatedAnswer.services.length === 12 && truncatedAnswer.truncated === true &&
     truncatedAnswer.answer.includes("Elenco parziale"), "Large catalog was not bounded");
+
+  const serviceId = (await serviceA.json()).service.id;
+  const staffResponse = await api("/api/v1/booking/staff", { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: { displayName: "Mario" } });
+  expect(staffResponse.status === 201, "Availability staff creation failed");
+  const staffId = (await staffResponse.json()).staff.id;
+  const assigned = await api(`/api/v1/booking/staff/${staffId}/services`, { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: { serviceId } });
+  expect(assigned.status === 201, "Availability service assignment failed");
+  for (let weekday = 0; weekday < 7; weekday += 1) {
+    const hours = await api(`/api/v1/booking/staff/${staffId}/hours`, { method: "POST", cookie: alice.cookie, org: orgA.id,
+      body: { weekday, startMinute: 540, endMinute: 1020 } });
+    expect(hours.status === 201, `Availability hours creation failed for ${weekday}`);
+  }
+  const slotQuestion = { question: `Slot Taglio capelli ${slotDay}` };
+  const beforeSlotCalls = providerCalls;
+  const slotResult = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: slotQuestion });
+  const slotAnswer = await slotResult.json();
+  expect(slotResult.status === 200 && slotAnswer.slots.length === 12 && slotAnswer.truncated === true &&
+    slotAnswer.timeZone === "Europe/Rome" && slotAnswer.answer.includes("La disponibilità può cambiare") &&
+    slotAnswer.slots.every((slot) => slot.staffId === staffId) && providerCalls === beforeSlotCalls + 1,
+  "Chat availability was not bounded, tenant-scoped, or server-owned");
+  const sameNameB = await api("/api/v1/booking/services", { method: "POST", cookie: bob.cookie, org: orgB.id,
+    body: { name: "Taglio capelli", durationMinutes: 30, priceCents: 3000 } });
+  expect(sameNameB.status === 201, "Second tenant same-name service creation failed");
+  const emptySlots = await api("/api/v1/ai/chat", { method: "POST", cookie: bob.cookie, org: orgB.id, body: slotQuestion });
+  const emptySlotAnswer = await emptySlots.json();
+  expect(emptySlots.status === 200 && emptySlotAnswer.slots.length === 0 &&
+    emptySlotAnswer.answer.includes("Non risultano slot disponibili") &&
+    providerCalls === beforeSlotCalls + 2, "Foreign service was resolved in another tenant");
+  const memberSlots = await api("/api/v1/ai/chat", { method: "POST", cookie: carol.cookie, org: orgA.id, body: slotQuestion });
+  expect(memberSlots.status === 200 && (await memberSlots.json()).slots.length === 12, "Member could not read tenant slots");
+  const unavailableService = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: { question: `Slot sconosciuto ${slotDay}` } });
+  expect(unavailableService.status === 200 && (await unavailableService.json()).answer.includes("Non trovo un servizio attivo"),
+    "Unknown service was not handled safely");
+  const invalidDay = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: { question: "Slot data_errata" } });
+  expect(invalidDay.status === 200 && (await invalidDay.json()).answer.includes("data valida"), "Invalid day was not handled safely");
+  const invalidSlotArguments = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: { question: "Slot tenant_falso" } });
+  expect(invalidSlotArguments.status === 502 && (await invalidSlotArguments.json()).code === "ai_invalid_tool_call",
+    "Availability tool accepted tenant arguments");
+  expect((await testDb.query("SELECT count(*)::int AS count FROM app.appointments WHERE organization_id = $1", [orgA.id])).rows[0].count === 0,
+    "Availability tool created an appointment");
 
   const chat = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { question: "Quali sono gli orari di apertura?" } });
   expect(chat.status === 200, `Grounded chat failed: ${chat.status}`);

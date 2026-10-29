@@ -42,18 +42,29 @@ export async function createResponse(input: Record<string, unknown>): Promise<Pr
   }
 }
 
-export function oneReadCall(response: ProviderResponse): { callId: string; name: "lookup_business_info" | "list_services" } {
+type ReadCall =
+  | { callId: string; name: "lookup_business_info" | "list_services"; args: Record<string, never> }
+  | { callId: string; name: "find_available_slots"; args: { serviceName: string; day: string } };
+
+export function oneReadCall(response: ProviderResponse): ReadCall {
   const calls = response.output?.filter((item) => item.type === "function_call") ?? [];
-  if (calls.length !== 1 || !["lookup_business_info", "list_services"].includes(calls[0].name ?? "") || !calls[0].call_id) {
+  if (calls.length !== 1 || !["lookup_business_info", "list_services", "find_available_slots"].includes(calls[0].name ?? "") || !calls[0].call_id) {
     throw new ApiError(502, "ai_invalid_tool_call", "AI provider did not request an allowed read tool");
   }
   try {
     const args = JSON.parse(calls[0].arguments ?? "{}");
-    if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length !== 0) throw new Error("invalid arguments");
+    if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("invalid arguments");
+    if (calls[0].name === "find_available_slots") {
+      if (Object.keys(args).sort().join(",") !== "day,serviceName" || typeof args.serviceName !== "string" ||
+        !args.serviceName.trim() || args.serviceName.length > 120 || typeof args.day !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(args.day)) throw new Error("invalid arguments");
+      return { callId: calls[0].call_id!, name: "find_available_slots", args: { serviceName: args.serviceName.trim(), day: args.day } };
+    }
+    if (Object.keys(args).length !== 0) throw new Error("invalid arguments");
   } catch {
     throw new ApiError(502, "ai_invalid_tool_call", "AI provider requested invalid tool arguments");
   }
-  return { callId: calls[0].call_id, name: calls[0].name as "lookup_business_info" | "list_services" };
+  return { callId: calls[0].call_id, name: calls[0].name as "lookup_business_info" | "list_services", args: {} };
 }
 
 export function outputText(response: ProviderResponse): string {

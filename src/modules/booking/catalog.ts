@@ -74,6 +74,17 @@ export async function listActiveServices(actor: ActorContext) {
   };
 }
 
+export async function findActiveServiceByName(actor: ActorContext, name: string) {
+  const result = await getPool().query<Pick<ServiceRow, "id" | "name">>(
+    `SELECT v.id, v.name FROM app.services v
+      WHERE v.organization_id = $1 AND v.active AND lower(v.name) = lower($3)
+        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = v.organization_id AND m.user_id = $2)
+      ORDER BY v.id LIMIT 2`,
+    [actor.organizationId, actor.userId, name],
+  );
+  return result.rows.length === 1 ? result.rows[0] : null;
+}
+
 export async function createService(actor: ActorContext, input: ReturnType<typeof parseService>) {
   requireRole(actor, ["owner", "admin"]);
   const result = await getPool().query<ServiceRow>(
