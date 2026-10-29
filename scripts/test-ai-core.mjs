@@ -65,15 +65,16 @@ try {
     const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     expect(request.url === "/v1/responses", "Unexpected provider path");
     expect(input.store === false && input.model === "gpt-6-luna", "Provider bounds missing");
-    expect(input.tools?.map((tool) => tool.name).join(",") === "lookup_business_info,list_services,find_available_slots", "Unexpected tool allowlist");
+    expect(input.tools?.map((tool) => tool.name).join(",") === "lookup_business_info,list_services,find_available_slots,clarify_booking_request", "Unexpected tool allowlist");
     let result;
     if (input.tool_choice === "required") {
       const question = input.input.find((item) => item.role === "user")?.content;
       const name = question === "tool_non_autorizzato" ? "create_booking" :
         question === "Quali servizi offrite?" ? "list_services" :
+          question === "Vorrei prenotare" || question === "clarify_argomenti_invalidi" ? "clarify_booking_request" :
           question?.startsWith("Slot ") ? "find_available_slots" : "lookup_business_info";
       result = { output: [{ type: "function_call", name, call_id: "call_test",
-        arguments: question === "tool_argomenti_invalidi" ? '{"organizationId":"not-authorized"}' :
+        arguments: question === "tool_argomenti_invalidi" || question === "clarify_argomenti_invalidi" ? '{"organizationId":"not-authorized"}' :
           name === "find_available_slots" ? JSON.stringify({ serviceName: question.includes("sconosciuto") ? "Servizio sconosciuto" : "Taglio capelli",
             day: question.includes("data_errata") ? "2000-01-01" : slotDay,
             ...(question.includes("tenant_falso") ? { organizationId: "not-authorized" } : {}) }) : "{}" }],
@@ -278,6 +279,20 @@ try {
     FROM app.appointments WHERE organization_id = $1`, [orgA.id]);
   expect(bookingCount.rows[0].appointments === 1 && bookingCount.rows[0].outbox === 1,
     "Chat booking did not commit exactly one appointment and outbox event");
+
+  const callsBeforeClarification = providerCalls;
+  const clarification = await api("/api/v1/ai/chat", { method: "POST", cookie: carol.cookie, org: orgA.id,
+    body: { question: "Vorrei prenotare" } });
+  const clarificationAnswer = await clarification.json();
+  expect(clarification.status === 200 && clarificationAnswer.clarification === "booking_details" &&
+    clarificationAnswer.answer.includes("YYYY-MM-DD") && clarificationAnswer.answer.includes("rivolgiti a un amministratore") && !clarificationAnswer.slots &&
+    providerCalls === callsBeforeClarification + 1, "Incomplete booking request did not ask for details safely");
+  const invalidClarification = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: { question: "clarify_argomenti_invalidi" } });
+  expect(invalidClarification.status === 502 && (await invalidClarification.json()).code === "ai_invalid_tool_call",
+    "Clarification accepted unauthorized arguments");
+  expect((await testDb.query("SELECT count(*)::int AS count FROM app.appointments WHERE organization_id = $1", [orgA.id])).rows[0].count === 1,
+    "Clarification changed appointments");
 
   const chat = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { question: "Quali sono gli orari di apertura?" } });
   expect(chat.status === 200, `Grounded chat failed: ${chat.status}`);

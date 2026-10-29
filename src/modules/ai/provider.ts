@@ -43,12 +43,12 @@ export async function createResponse(input: Record<string, unknown>): Promise<Pr
 }
 
 type ReadCall =
-  | { callId: string; name: "lookup_business_info" | "list_services"; args: Record<string, never> }
+  | { callId: string; name: "lookup_business_info" | "list_services" | "clarify_booking_request"; args: Record<string, never> }
   | { callId: string; name: "find_available_slots"; args: { serviceName: string; day: string } };
 
 export function oneReadCall(response: ProviderResponse): ReadCall {
   const calls = response.output?.filter((item) => item.type === "function_call") ?? [];
-  if (calls.length !== 1 || !["lookup_business_info", "list_services", "find_available_slots"].includes(calls[0].name ?? "") || !calls[0].call_id) {
+  if (calls.length !== 1 || !["lookup_business_info", "list_services", "find_available_slots", "clarify_booking_request"].includes(calls[0].name ?? "") || !calls[0].call_id) {
     throw new ApiError(502, "ai_invalid_tool_call", "AI provider did not request an allowed read tool");
   }
   try {
@@ -64,7 +64,7 @@ export function oneReadCall(response: ProviderResponse): ReadCall {
   } catch {
     throw new ApiError(502, "ai_invalid_tool_call", "AI provider requested invalid tool arguments");
   }
-  return { callId: calls[0].call_id, name: calls[0].name as "lookup_business_info" | "list_services", args: {} };
+  return { callId: calls[0].call_id, name: calls[0].name as "lookup_business_info" | "list_services" | "clarify_booking_request", args: {} };
 }
 
 export function outputText(response: ProviderResponse): string {

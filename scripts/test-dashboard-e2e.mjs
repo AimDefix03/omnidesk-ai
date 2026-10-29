@@ -71,9 +71,11 @@ try {
     const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     assert(request.url === "/v1/responses" && input.tool_choice === "required" && chatDay,
       "Unexpected provider request in dashboard test");
+    const question = input.input.find((item) => item.role === "user")?.content;
+    const clarify = question === "Vorrei prenotare";
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ output: [{ type: "function_call", name: "find_available_slots", call_id: "dashboard_call",
-      arguments: JSON.stringify({ serviceName: "Taglio prova", day: chatDay }) }], usage: { input_tokens: 10, output_tokens: 5 } }));
+    response.end(JSON.stringify({ output: [{ type: "function_call", name: clarify ? "clarify_booking_request" : "find_available_slots", call_id: "dashboard_call",
+      arguments: clarify ? "{}" : JSON.stringify({ serviceName: "Taglio prova", day: chatDay }) }], usage: { input_tokens: 10, output_tokens: 5 } }));
   });
   await new Promise((resolve) => provider.listen(providerPort, "127.0.0.1", resolve));
 
@@ -243,10 +245,15 @@ try {
   chatDay = monday;
   await page.goto(`${origin}/dashboard/ai?org=${secondOrg.id}`);
   await page.getByRole("heading", { name: "Assistente informativo" }).waitFor();
+  await page.getByRole("textbox", { name: "Domanda" }).fill("Vorrei prenotare");
+  await page.getByRole("button", { name: "Chiedi all’assistente" }).click();
+  await page.getByText("Per cercare uno slot, indica il nome esatto", { exact: false }).waitFor();
+  assert(await page.getByRole("heading", { name: "Prenota uno slot" }).count() === 0,
+    "Incomplete booking request showed a confirmation form");
   await page.getByRole("textbox", { name: "Domanda" }).fill(`Slot Taglio prova ${monday}`);
   await page.getByRole("button", { name: "Chiedi all’assistente" }).click();
   await page.getByRole("heading", { name: "Prenota uno slot" }).waitFor();
-  assert(providerCalls === 1, "Chat availability made an unexpected provider call");
+  assert(providerCalls === 2, "Chat clarification or availability made an unexpected provider call");
   await assertAccessible(page, "chat booking form mobile");
   await page.getByLabel("Nome cliente").fill("Cliente dalla chat");
   await page.getByLabel("Contatto cliente").fill("chat-browser@example.invalid");
