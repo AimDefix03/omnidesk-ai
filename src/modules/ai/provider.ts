@@ -13,6 +13,46 @@ export type ProviderResponse = {
   usage?: { input_tokens?: number; output_tokens?: number };
 };
 
+const maxResponseBytes = 256 * 1024;
+
+async function readProviderResponse(response: Response): Promise<ProviderResponse> {
+  if (!response.body) throw new ApiError(502, "ai_invalid_response", "AI provider returned an invalid response");
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxResponseBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ApiError(502, "ai_response_too_large", "AI provider response exceeded the size limit");
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(503, "ai_provider_unavailable", "AI provider is unavailable");
+  } finally {
+    reader.releaseLock();
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new ApiError(502, "ai_invalid_response", "AI provider returned an invalid response");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ApiError(502, "ai_invalid_response", "AI provider returned an invalid response");
+  }
+  const output = (parsed as Record<string, unknown>).output;
+  if (!Array.isArray(output) || output.length > 32 || output.some((item) => !item || typeof item !== "object" || Array.isArray(item))) {
+    throw new ApiError(502, "ai_invalid_response", "AI provider returned an invalid response");
+  }
+  return parsed as ProviderResponse;
+}
+
 export function configuredModel(): string {
   return process.env.OPENAI_MODEL || "gpt-6-luna";
 }
@@ -35,11 +75,7 @@ export async function createResponse(input: Record<string, unknown>): Promise<Pr
   if (!response.ok) {
     throw new ApiError(503, "ai_provider_unavailable", "AI provider rejected the request");
   }
-  try {
-    return await response.json() as ProviderResponse;
-  } catch {
-    throw new ApiError(502, "ai_invalid_response", "AI provider returned an invalid response");
-  }
+  return readProviderResponse(response);
 }
 
 type ReadCall =
@@ -48,7 +84,10 @@ type ReadCall =
 
 export function oneReadCall(response: ProviderResponse): ReadCall {
   const calls = response.output?.filter((item) => item.type === "function_call") ?? [];
-  if (calls.length !== 1 || !["lookup_business_info", "list_services", "find_available_slots", "clarify_booking_request"].includes(calls[0].name ?? "") || !calls[0].call_id) {
+  if (calls.length !== 1 || response.output?.some((item) => item.type === "message") ||
+    !["lookup_business_info", "list_services", "find_available_slots", "clarify_booking_request"].includes(calls[0].name ?? "") ||
+    typeof calls[0].call_id !== "string" || !calls[0].call_id || calls[0].call_id.length > 200 ||
+    typeof calls[0].arguments !== "string" || calls[0].arguments.length > 2000) {
     throw new ApiError(502, "ai_invalid_tool_call", "AI provider did not request an allowed read tool");
   }
   try {

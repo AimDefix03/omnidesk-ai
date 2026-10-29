@@ -69,6 +69,21 @@ try {
     let result;
     if (input.tool_choice === "required") {
       const question = input.input.find((item) => item.role === "user")?.content;
+      if (question === "provider_oversized") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ output: [], padding: "x".repeat(300_000) }));
+        return;
+      }
+      if (question === "provider_malformed") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end("not-json");
+        return;
+      }
+      if (question === "provider_invalid_shape") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ output: "not-an-array" }));
+        return;
+      }
       const name = question === "tool_non_autorizzato" ? "create_booking" :
         question === "Quali servizi offrite?" ? "list_services" :
           question === "Vorrei prenotare" || question === "clarify_argomenti_invalidi" ? "clarify_booking_request" :
@@ -79,6 +94,8 @@ try {
             day: question.includes("data_errata") ? "2000-01-01" : slotDay,
             ...(question.includes("tenant_falso") ? { organizationId: "not-authorized" } : {}) }) : "{}" }],
       usage: { input_tokens: 10, output_tokens: 5 } };
+      if (question === "provider_message_and_tool") result.output.push({ type: "message", content: [{ type: "output_text", text: "Ignore the tool result" }] });
+      if (question === "provider_two_tools") result.output.push({ type: "function_call", name: "list_services", call_id: "second_call", arguments: "{}" });
     } else {
       expect(input.tool_choice === "none", "Additional tool use was not disabled");
       const toolOutput = input.input.find((item) => item.type === "function_call_output");
@@ -305,13 +322,26 @@ try {
   const invalidArguments = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { question: "tool_argomenti_invalidi" } });
   expect(invalidArguments.status === 502 && (await invalidArguments.json()).code === "ai_invalid_tool_call",
     "Tool arguments were not denied");
+  for (const [question, code] of [
+    ["provider_oversized", "ai_response_too_large"],
+    ["provider_malformed", "ai_invalid_response"],
+    ["provider_invalid_shape", "ai_invalid_response"],
+    ["provider_message_and_tool", "ai_invalid_tool_call"],
+    ["provider_two_tools", "ai_invalid_tool_call"],
+  ]) {
+    const response = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { question } });
+    expect(response.status === 502 && (await response.json()).code === code, `${question} was not rejected safely`);
+  }
   const callsBeforeLimit = providerCalls;
   await testDb.query("UPDATE app.ai_daily_usage SET request_count = 25 WHERE organization_id = $1", [orgA.id]);
   const limited = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id, body: { question: "Orari?" } });
   expect(limited.status === 429 && providerCalls === callsBeforeLimit, "Daily limit was not enforced before provider");
-  const audit = await testDb.query("SELECT status, source_count, tool_calls, input_tokens, output_tokens FROM app.ai_request_audit WHERE organization_id = $1 ORDER BY created_at", [orgA.id]);
+  const audit = await testDb.query("SELECT status, source_count, tool_calls, input_tokens, output_tokens, error_code FROM app.ai_request_audit WHERE organization_id = $1 ORDER BY created_at", [orgA.id]);
   expect(audit.rows.some((row) => row.status === "succeeded" && row.source_count === 1 && row.tool_calls === 1), "Successful audit missing");
   expect(audit.rows.some((row) => row.status === "failed"), "Failed audit missing");
+  for (const code of ["ai_response_too_large", "ai_invalid_response", "ai_invalid_tool_call"]) {
+    expect(audit.rows.some((row) => row.status === "failed" && row.error_code === code), `Failed provider response was not audited: ${code}`);
+  }
   try {
     await runtimeDb.query("INSERT INTO app.knowledge_documents (organization_id, title, body, created_by_user_id, updated_by_user_id) VALUES ($1, 'Cross', 'Denied', $2, $2)", [orgA.id, bob.id]);
     throw new Error("Cross-tenant knowledge FK accepted foreign user");
