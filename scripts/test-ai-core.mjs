@@ -201,6 +201,10 @@ try {
   expect(catalogAnswer.services.length === 1 && catalogAnswer.services[0].name === "Taglio capelli" &&
     catalogAnswer.sources.length === 0 && catalogAnswer.truncated === false && providerCalls === callsBeforeCatalog + 1,
   "Service catalog was not server-owned or was sent back to the provider");
+  const catalogHelp = await api("/api/v1/ai/help", { method: "POST", cookie: alice.cookie, org: orgA.id,
+    body: { requestId: catalogAnswer.requestId } });
+  expect(catalogHelp.status === 404 && (await catalogHelp.json()).code === "ai_request_not_found",
+    "A successful catalog answer could be registered as a support request");
   const memberCatalog = await api("/api/v1/ai/chat", { method: "POST", cookie: carol.cookie, org: orgA.id, body: catalogQuestion });
   expect(memberCatalog.status === 200 && (await memberCatalog.json()).services.length === 1,
     "Member could not read own active services");
@@ -209,6 +213,11 @@ try {
   const missingAnswer = await missingInfo.json();
   expect(missingInfo.status === 200 && missingAnswer.helpAvailable === true && missingAnswer.sources.length === 0,
     "Missing knowledge did not offer internal support");
+  const eligibility = await testDb.query("SELECT id, help_available FROM app.ai_request_audit WHERE id = ANY($1::uuid[])",
+    [[catalogAnswer.requestId, missingAnswer.requestId]]);
+  expect(eligibility.rows.find((row) => row.id === catalogAnswer.requestId)?.help_available === false &&
+    eligibility.rows.find((row) => row.id === missingAnswer.requestId)?.help_available === true,
+  "Support eligibility was not recorded by the server");
   const helpBody = { requestId: missingAnswer.requestId };
   const helpCreated = await api("/api/v1/ai/help", { method: "POST", cookie: carol.cookie, org: orgA.id, body: helpBody });
   const helpCreatedBody = await helpCreated.json();
@@ -362,6 +371,10 @@ try {
   expect(clarification.status === 200 && clarificationAnswer.clarification === "booking_details" &&
     clarificationAnswer.answer.includes("YYYY-MM-DD") && clarificationAnswer.answer.includes("rivolgiti a un amministratore") && !clarificationAnswer.slots &&
     providerCalls === callsBeforeClarification + 1, "Incomplete booking request did not ask for details safely");
+  const clarificationHelp = await api("/api/v1/ai/help", { method: "POST", cookie: carol.cookie, org: orgA.id,
+    body: { requestId: clarificationAnswer.requestId } });
+  expect(clarificationHelp.status === 404 && (await clarificationHelp.json()).code === "ai_request_not_found",
+    "Clarification was registered as a support request");
   const invalidClarification = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id,
     body: { question: "clarify_argomenti_invalidi" } });
   expect(invalidClarification.status === 502 && (await invalidClarification.json()).code === "ai_invalid_tool_call",

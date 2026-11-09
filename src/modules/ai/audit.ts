@@ -42,15 +42,16 @@ export async function claimAiRequest(actor: ActorContext, model: string): Promis
 export async function finishAiRequest(
   actor: ActorContext,
   id: string,
-  result: { status: "succeeded" | "failed"; sourceCount: number; toolCalls: number; inputTokens?: number; outputTokens?: number; errorCode?: string },
+  result: { status: "succeeded" | "failed"; sourceCount: number; toolCalls: number; inputTokens?: number; outputTokens?: number; errorCode?: string; helpAvailable?: boolean },
 ): Promise<void> {
   await getPool().query(
     `UPDATE app.ai_request_audit
         SET status = $4, source_count = $5, tool_calls = $6,
             input_tokens = $7, output_tokens = $8, error_code = $9,
-            completed_at = CURRENT_TIMESTAMP
+            help_available = $10, completed_at = CURRENT_TIMESTAMP
       WHERE id = $1 AND organization_id = $2 AND user_id = $3 AND status = 'started'`,
     [id, actor.organizationId, actor.userId, result.status, result.sourceCount, result.toolCalls,
-      result.inputTokens ?? null, result.outputTokens ?? null, result.errorCode ?? null],
+      result.inputTokens ?? null, result.outputTokens ?? null, result.errorCode ?? null,
+      result.status === "succeeded" && result.helpAvailable === true],
   );
 }

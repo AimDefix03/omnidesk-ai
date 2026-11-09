@@ -26,7 +26,7 @@ export async function createHelpRequest(actor: ActorContext, requestId: string) 
     `INSERT INTO app.ai_help_requests (organization_id, requester_user_id, ai_request_id)
      SELECT a.organization_id, a.user_id, a.id FROM app.ai_request_audit a
        JOIN app.memberships m ON m.organization_id = a.organization_id AND m.user_id = a.user_id
-      WHERE a.id = $3 AND a.organization_id = $1 AND a.user_id = $2 AND a.status = 'succeeded'
+      WHERE a.id = $3 AND a.organization_id = $1 AND a.user_id = $2 AND a.status = 'succeeded' AND a.help_available
      ON CONFLICT (organization_id, requester_user_id, ai_request_id) DO NOTHING
      RETURNING id, requester_user_id, ai_request_id, status, created_at`,
     [actor.organizationId, actor.userId, requestId],
@@ -35,7 +35,7 @@ export async function createHelpRequest(actor: ActorContext, requestId: string) 
   const existing = await getPool().query<HelpRow>(
     `SELECT h.id, h.requester_user_id, h.ai_request_id, h.status, h.created_at
        FROM app.ai_help_requests h
-       JOIN app.ai_request_audit a ON a.id = h.ai_request_id AND a.organization_id = h.organization_id AND a.user_id = h.requester_user_id AND a.status = 'succeeded'
+       JOIN app.ai_request_audit a ON a.id = h.ai_request_id AND a.organization_id = h.organization_id AND a.user_id = h.requester_user_id AND a.status = 'succeeded' AND a.help_available
        JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = h.requester_user_id
       WHERE h.organization_id = $1 AND h.requester_user_id = $2 AND h.ai_request_id = $3`,
     [actor.organizationId, actor.userId, requestId],
