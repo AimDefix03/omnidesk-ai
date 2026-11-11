@@ -41,6 +41,7 @@ async function freePort() {
 }
 
 async function assertAccessible(page, label) {
+  await page.waitForFunction(() => document.title.trim().length > 0);
   const report = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
   if (report.violations.length) {
     throw new Error(`${label} accessibility violations: ${report.violations.map((item) => item.id).join(", ")}`);
