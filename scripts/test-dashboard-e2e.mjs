@@ -251,14 +251,20 @@ try {
   await page.getByRole("button", { name: "Chiedi supporto al team" }).waitFor();
   await page.getByRole("button", { name: "Chiedi supporto al team" }).click();
   await page.getByRole("status").getByText("Richiesta registrata", { exact: false }).waitFor();
+  await page.getByRole("link", { name: "Segui lo stato" }).click();
+  await page.getByRole("heading", { name: "Le mie richieste" }).waitFor();
+  await page.getByText("Aperta", { exact: true }).waitFor();
   assert((await testDb.query("SELECT count(*)::int AS count FROM app.ai_help_requests WHERE organization_id = $1 AND status = 'open'", [secondOrg.id])).rows[0].count === 1,
     "Support request was not saved in the tenant");
+  await page.goto(`${origin}/dashboard/ai?org=${secondOrg.id}`);
   await page.getByRole("link", { name: "Richieste di supporto" }).click();
   await page.getByRole("heading", { name: "Richieste di supporto" }).waitFor();
   await page.getByText(alice.email).waitFor();
   await page.getByText("Motivo: Informazioni mancanti").waitFor();
   await page.getByRole("button", { name: "Segna come gestita" }).click();
   await page.getByText("Nessuna richiesta aperta.").waitFor();
+  await page.goto(`${origin}/dashboard/ai/my-help?org=${secondOrg.id}`);
+  await page.getByText("Gestita", { exact: true }).waitFor();
   await page.goto(`${origin}/dashboard/ai?org=${secondOrg.id}`);
   await page.getByRole("textbox", { name: "Domanda" }).fill("Vorrei prenotare");
   await page.getByRole("button", { name: "Chiedi all’assistente" }).click();

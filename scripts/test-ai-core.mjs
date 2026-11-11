@@ -229,6 +229,18 @@ try {
   const helpReplay = await api("/api/v1/ai/help", { method: "POST", cookie: carol.cookie, org: orgA.id, body: helpBody });
   expect(helpReplay.status === 200 && (await helpReplay.json()).request.id === helpId,
     "Help request retry created a duplicate");
+  const ownHelp = await api("/api/v1/ai/help/mine", { cookie: carol.cookie, org: orgA.id });
+  const ownHelpBody = await ownHelp.json();
+  expect(ownHelp.status === 200 && ownHelpBody.requests.length === 1 &&
+    ownHelpBody.requests[0].id === helpId && ownHelpBody.requests[0].status === "open" &&
+    ownHelpBody.requests[0].reason === "missing_information" && !ownHelpBody.requests[0].requesterEmail,
+  "Member could not see own open support request safely");
+  expect((await api("/api/v1/ai/help/mine", { cookie: alice.cookie, org: orgA.id }).then((response) => response.json())).requests.length === 0,
+    "Another member of the tenant saw the request as their own");
+  expect((await api("/api/v1/ai/help/mine", { cookie: bob.cookie, org: orgA.id })).status === 404,
+    "Other tenant read personal support requests");
+  expect((await api("/api/v1/ai/help/mine", { org: orgA.id })).status === 401,
+    "Anonymous user read personal support requests");
   expect((await api("/api/v1/ai/help", { cookie: carol.cookie, org: orgA.id })).status === 403,
     "Member could read the support inbox");
   expect((await api("/api/v1/ai/help", { cookie: bob.cookie, org: orgA.id })).status === 404,
@@ -247,6 +259,10 @@ try {
   expect(!(await memberPage.text()).includes(helpId), "Member saw support dashboard data");
   const foreignPage = await api(`/dashboard/ai/help?org=${orgA.id}`, { cookie: bob.cookie });
   expect(!(await foreignPage.text()).includes(helpId), "Other tenant saw support dashboard data");
+  const ownPage = await api(`/dashboard/ai/my-help?org=${orgA.id}`, { cookie: carol.cookie });
+  expect(ownPage.status === 200 && (await ownPage.text()).includes(helpId), "Member could not see own request status page");
+  const otherOwnPage = await api(`/dashboard/ai/my-help?org=${orgA.id}`, { cookie: alice.cookie });
+  expect(!(await otherOwnPage.text()).includes(helpId), "Other tenant member saw a personal support request");
   expect((await api(`/api/v1/ai/help/${helpId}`, { method: "PATCH", cookie: carol.cookie, org: orgA.id,
     body: { status: "resolved" } })).status === 403, "Member resolved a support request");
   expect((await api(`/api/v1/ai/help/${helpId}`, { method: "PATCH", cookie: bob.cookie, org: orgB.id,
@@ -255,6 +271,11 @@ try {
     body: { status: "resolved" } });
   expect(helpResolved.status === 200 && (await helpResolved.json()).request.status === "resolved",
     "Owner could not resolve a support request");
+  const ownResolved = await api("/api/v1/ai/help/mine", { cookie: carol.cookie, org: orgA.id });
+  const ownResolvedBody = await ownResolved.json();
+  expect(ownResolved.status === 200 && ownResolvedBody.requests.length === 1 &&
+    ownResolvedBody.requests[0].status === "resolved" && !!ownResolvedBody.requests[0].resolvedAt,
+  "Member could not see resolved support request after refresh");
   expect((await api(`/api/v1/ai/help/${helpId}`, { method: "PATCH", cookie: alice.cookie, org: orgA.id,
     body: { status: "resolved" } })).status === 200, "Resolving support twice was not idempotent");
   expect((await api("/api/v1/ai/help", { cookie: alice.cookie, org: orgA.id }).then((response) => response.json())).requests.length === 0,

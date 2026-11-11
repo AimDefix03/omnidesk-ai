@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRef, useState, type FormEvent } from "react";
 
 type Slot = { staffId: string; staffName: string; startsAt: string; endsAt: string };
@@ -125,7 +126,7 @@ export function ChatPanel({ organizationId, publishedCount, canBook }: { organiz
           </form>}
       </section> : null}
       {result.helpAvailable && <section aria-label="Supporto del team"><h3>Serve aiuto?</h3><p className="muted">Puoi registrare una richiesta interna. Owner e admin vedranno il tuo nome, l’email dell’account e il riferimento della richiesta; il testo della domanda non viene salvato nella richiesta.</p>
-        {helpId ? <p role="status">Richiesta registrata. Riferimento: {helpId}</p> : <>
+        {helpId ? <p role="status">Richiesta registrata. Riferimento: {helpId}. <Link href={`/dashboard/ai/my-help?org=${organizationId}`}>Segui lo stato</Link></p> : <>
           {helpError && <p className="form-error" role="alert">{helpError}</p>}
           <button className="button button-secondary" type="button" disabled={helpPending} onClick={requestHelp}>{helpPending ? "Registrazione…" : "Chiedi supporto al team"}</button>
         </>}

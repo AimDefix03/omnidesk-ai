@@ -14,11 +14,13 @@ type HelpRow = {
   help_reason?: HelpReason | "previous_request";
   status: "open" | "resolved";
   created_at: Date;
+  resolved_at?: Date | null;
 };
 
 function mapHelp(row: HelpRow) {
   return { id: row.id, requesterUserId: row.requester_user_id, requestId: row.ai_request_id,
     status: row.status, createdAt: row.created_at.toISOString(),
+    ...(row.resolved_at ? { resolvedAt: row.resolved_at.toISOString() } : {}),
     ...(row.requester_name ? { requesterName: row.requester_name } : {}),
     ...(row.requester_email ? { requesterEmail: row.requester_email } : {}),
     ...(row.help_reason ? { reason: row.help_reason } : {}) };
@@ -58,6 +60,20 @@ export async function listHelpRequests(actor: ActorContext) {
        JOIN app.ai_request_audit a ON a.id = h.ai_request_id AND a.organization_id = h.organization_id AND a.user_id = h.requester_user_id
        JOIN public."user" u ON u.id = h.requester_user_id
       WHERE h.organization_id = $1 AND h.status = 'open'
+      ORDER BY h.created_at DESC, h.id DESC LIMIT 100`,
+    [actor.organizationId, actor.userId],
+  );
+  return result.rows.map(mapHelp);
+}
+
+export async function listOwnHelpRequests(actor: ActorContext) {
+  const result = await getPool().query<HelpRow>(
+    `SELECT h.id, h.requester_user_id, h.ai_request_id, h.status, h.created_at, h.resolved_at,
+            a.help_reason
+       FROM app.ai_help_requests h
+       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = h.requester_user_id
+       JOIN app.ai_request_audit a ON a.id = h.ai_request_id AND a.organization_id = h.organization_id AND a.user_id = h.requester_user_id
+      WHERE h.organization_id = $1 AND h.requester_user_id = $2
       ORDER BY h.created_at DESC, h.id DESC LIMIT 100`,
     [actor.organizationId, actor.userId],
   );
