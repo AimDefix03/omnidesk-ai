@@ -3,12 +3,15 @@ import { requireRole, uuidPattern } from "@/modules/identity/actor";
 import { getPool } from "@/modules/identity/db";
 import { ApiError } from "@/modules/identity/http";
 
+import type { HelpReason } from "./audit";
+
 type HelpRow = {
   id: string;
   requester_user_id: string;
   requester_name?: string;
   requester_email?: string;
   ai_request_id: string;
+  help_reason?: HelpReason | "previous_request";
   status: "open" | "resolved";
   created_at: Date;
 };
@@ -17,7 +20,8 @@ function mapHelp(row: HelpRow) {
   return { id: row.id, requesterUserId: row.requester_user_id, requestId: row.ai_request_id,
     status: row.status, createdAt: row.created_at.toISOString(),
     ...(row.requester_name ? { requesterName: row.requester_name } : {}),
-    ...(row.requester_email ? { requesterEmail: row.requester_email } : {}) };
+    ...(row.requester_email ? { requesterEmail: row.requester_email } : {}),
+    ...(row.help_reason ? { reason: row.help_reason } : {}) };
 }
 
 export async function createHelpRequest(actor: ActorContext, requestId: string) {
@@ -48,9 +52,10 @@ export async function listHelpRequests(actor: ActorContext) {
   requireRole(actor, ["owner", "admin"]);
   const result = await getPool().query<HelpRow>(
     `SELECT h.id, h.requester_user_id, h.ai_request_id, h.status, h.created_at,
-            u.name AS requester_name, u.email AS requester_email
+            a.help_reason, u.name AS requester_name, u.email AS requester_email
        FROM app.ai_help_requests h
        JOIN app.memberships manager ON manager.organization_id = h.organization_id AND manager.user_id = $2 AND manager.role IN ('owner', 'admin')
+       JOIN app.ai_request_audit a ON a.id = h.ai_request_id AND a.organization_id = h.organization_id AND a.user_id = h.requester_user_id
        JOIN public."user" u ON u.id = h.requester_user_id
       WHERE h.organization_id = $1 AND h.status = 'open'
       ORDER BY h.created_at DESC, h.id DESC LIMIT 100`,

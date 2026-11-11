@@ -256,6 +256,7 @@ try {
   await page.getByRole("link", { name: "Richieste di supporto" }).click();
   await page.getByRole("heading", { name: "Richieste di supporto" }).waitFor();
   await page.getByText(alice.email).waitFor();
+  await page.getByText("Motivo: Informazioni mancanti").waitFor();
   await page.getByRole("button", { name: "Segna come gestita" }).click();
   await page.getByText("Nessuna richiesta aperta.").waitFor();
   await page.goto(`${origin}/dashboard/ai?org=${secondOrg.id}`);

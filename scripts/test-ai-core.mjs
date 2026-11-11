@@ -213,10 +213,12 @@ try {
   const missingAnswer = await missingInfo.json();
   expect(missingInfo.status === 200 && missingAnswer.helpAvailable === true && missingAnswer.sources.length === 0,
     "Missing knowledge did not offer internal support");
-  const eligibility = await testDb.query("SELECT id, help_available FROM app.ai_request_audit WHERE id = ANY($1::uuid[])",
+  const eligibility = await testDb.query("SELECT id, help_available, help_reason FROM app.ai_request_audit WHERE id = ANY($1::uuid[])",
     [[catalogAnswer.requestId, missingAnswer.requestId]]);
   expect(eligibility.rows.find((row) => row.id === catalogAnswer.requestId)?.help_available === false &&
-    eligibility.rows.find((row) => row.id === missingAnswer.requestId)?.help_available === true,
+    eligibility.rows.find((row) => row.id === catalogAnswer.requestId)?.help_reason === null &&
+    eligibility.rows.find((row) => row.id === missingAnswer.requestId)?.help_available === true &&
+    eligibility.rows.find((row) => row.id === missingAnswer.requestId)?.help_reason === "missing_information",
   "Support eligibility was not recorded by the server");
   const helpBody = { requestId: missingAnswer.requestId };
   const helpCreated = await api("/api/v1/ai/help", { method: "POST", cookie: carol.cookie, org: orgA.id, body: helpBody });
@@ -237,7 +239,8 @@ try {
   const helpList = await api("/api/v1/ai/help", { cookie: alice.cookie, org: orgA.id });
   const listedHelp = await helpList.json();
   expect(helpList.status === 200 && listedHelp.requests.length === 1 &&
-    listedHelp.requests[0].id === helpId && listedHelp.requests[0].requesterUserId === carol.id,
+    listedHelp.requests[0].id === helpId && listedHelp.requests[0].requesterUserId === carol.id &&
+    listedHelp.requests[0].reason === "missing_information",
     "Owner did not see the tenant support request");
   expect(!JSON.stringify(listedHelp).includes("Tema senza risposta"), "Support inbox exposed the original question");
   const memberPage = await api(`/dashboard/ai/help?org=${orgA.id}`, { cookie: carol.cookie });
@@ -320,8 +323,15 @@ try {
   expect(memberSlots.status === 200 && (await memberSlots.json()).slots.length === 12, "Member could not read tenant slots");
   const unavailableService = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id,
     body: { question: `Slot sconosciuto ${slotDay}` } });
-  expect(unavailableService.status === 200 && (await unavailableService.json()).answer.includes("Non trovo un servizio attivo"),
+  const unknownServiceAnswer = await unavailableService.json();
+  expect(unavailableService.status === 200 && unknownServiceAnswer.answer.includes("Non trovo un servizio attivo"),
     "Unknown service was not handled safely");
+  const reasons = await testDb.query("SELECT id, help_reason FROM app.ai_request_audit WHERE id = ANY($1::uuid[])",
+    [[emptyCatalogAnswer.requestId, emptySlotAnswer.requestId, unknownServiceAnswer.requestId]]);
+  for (const [id, expected] of [[emptyCatalogAnswer.requestId, "empty_catalog"],
+    [emptySlotAnswer.requestId, "no_available_slots"], [unknownServiceAnswer.requestId, "unknown_service"]]) {
+    expect(reasons.rows.find((row) => row.id === id)?.help_reason === expected, `Wrong support category: ${expected}`);
+  }
   const invalidDay = await api("/api/v1/ai/chat", { method: "POST", cookie: alice.cookie, org: orgA.id,
     body: { question: "Slot data_errata" } });
   expect(invalidDay.status === 200 && (await invalidDay.json()).answer.includes("data valida"), "Invalid day was not handled safely");
