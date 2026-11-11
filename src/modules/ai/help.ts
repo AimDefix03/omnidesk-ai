@@ -66,6 +66,17 @@ export async function listHelpRequests(actor: ActorContext) {
   return result.rows.map(mapHelp);
 }
 
+export async function countOpenHelpRequests(actor: ActorContext): Promise<number> {
+  requireRole(actor, ["owner", "admin"]);
+  const result = await getPool().query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM app.ai_help_requests h
+       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+      WHERE h.organization_id = $1 AND h.status = 'open'`,
+    [actor.organizationId, actor.userId],
+  );
+  return result.rows[0]?.count ?? 0;
+}
+
 export async function listOwnHelpRequests(actor: ActorContext) {
   const result = await getPool().query<HelpRow>(
     `SELECT h.id, h.requester_user_id, h.ai_request_id, h.status, h.created_at, h.resolved_at,

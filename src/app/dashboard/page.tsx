@@ -6,6 +6,7 @@ import { ApiError } from "@/modules/identity/http";
 import { resolveActorForUser } from "@/modules/identity/actor";
 import { getAuth } from "@/modules/identity/auth";
 import { listMemberships, listOrganizations } from "@/modules/identity/organizations";
+import { countOpenHelpRequests } from "@/modules/ai/help";
 
 import { CreateOrganizationForm, SignOutButton } from "./dashboard-actions";
 
@@ -31,7 +32,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       throw error;
     }
   }
-  const memberCount = actor && actor.role !== "member" ? (await listMemberships(actor)).length : null;
+  const [memberCount, openHelpCount] = actor && actor.role !== "member"
+    ? await Promise.all([listMemberships(actor).then((members) => members.length), countOpenHelpRequests(actor)])
+    : [null, null];
 
   return (
     <div className="dashboard-frame">
@@ -93,7 +96,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
                 <div className="module-grid">
                   <article className="module-card"><span className="module-status">Disponibile</span><h3>Booking</h3><p>Configura il catalogo, cerca slot e conferma appuntamenti nel database dalla dashboard.</p><Link className="button button-secondary module-action" href={`/dashboard/booking?org=${actor.organizationId}`}>Apri il catalogo</Link></article>
                   <article className="module-card"><span className="module-status">Disponibile</span><h3>Informazioni aziendali</h3><p>Crea bozze e pubblica solo contenuti verificati per questa organizzazione.</p><Link className="button button-secondary module-action" href={`/dashboard/knowledge?org=${actor.organizationId}`}>Apri le fonti</Link></article>
-                  <article className="module-card"><span className="module-status">Anteprima</span><h3>Assistente AI</h3><p>Risposte basate sulle fonti pubblicate, con citazioni e senza azioni di prenotazione.</p><Link className="button button-secondary module-action" href={`/dashboard/ai?org=${actor.organizationId}`}>Prova l’assistente</Link></article>
+                  <article className="module-card"><span className="module-status">Anteprima</span><h3>Assistente AI</h3><p>Risposte basate sulle fonti pubblicate e disponibilità; i responsabili possono confermare uno slot.</p><Link className="button button-secondary module-action" href={`/dashboard/ai?org=${actor.organizationId}`}>Prova l’assistente</Link></article>
+                  {openHelpCount !== null && <article className="module-card"><span className="module-status">Supporto interno</span><h3>Richieste di supporto</h3><p>{openHelpCount === 0 ? "Nessuna richiesta aperta." : `${openHelpCount} ${openHelpCount === 1 ? "richiesta aperta" : "richieste aperte"}.`}</p><Link className="button button-secondary module-action" href={`/dashboard/ai/help?org=${actor.organizationId}`}>Apri le richieste</Link></article>}
                 </div>
               </section>
             </>

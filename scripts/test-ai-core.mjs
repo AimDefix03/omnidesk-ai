@@ -226,6 +226,21 @@ try {
   expect(helpCreated.status === 201 && helpCreatedBody.request.requestId === missingAnswer.requestId,
     "Member could not register a help request");
   const helpId = helpCreatedBody.request.id;
+  const ownerDashboardWithHelp = await api(`/dashboard?org=${orgA.id}`, { cookie: alice.cookie });
+  expect((await ownerDashboardWithHelp.text()).includes("1 richiesta aperta"),
+    "Owner dashboard did not show the open support count");
+  const memberDashboardWithHelp = await api(`/dashboard?org=${orgA.id}`, { cookie: carol.cookie });
+  expect(!(await memberDashboardWithHelp.text()).includes("Apri le richieste"),
+    "Member dashboard exposed the support queue");
+  const foreignDashboardWithHelp = await api(`/dashboard?org=${orgB.id}`, { cookie: bob.cookie });
+  expect(!(await foreignDashboardWithHelp.text()).includes("1 richiesta aperta"),
+    "Other organization received the support count");
+  const ownerChatWithHelp = await api(`/dashboard/ai?org=${orgA.id}`, { cookie: alice.cookie });
+  expect((await ownerChatWithHelp.text()).includes(`/dashboard/ai/help?org=${orgA.id}`),
+    "Owner chat navigation did not link to support requests");
+  const memberChatWithHelp = await api(`/dashboard/ai?org=${orgA.id}`, { cookie: carol.cookie });
+  expect(!(await memberChatWithHelp.text()).includes(`/dashboard/ai/help?org=${orgA.id}`),
+    "Member chat navigation exposed the support queue");
   const helpReplay = await api("/api/v1/ai/help", { method: "POST", cookie: carol.cookie, org: orgA.id, body: helpBody });
   expect(helpReplay.status === 200 && (await helpReplay.json()).request.id === helpId,
     "Help request retry created a duplicate");
@@ -271,6 +286,9 @@ try {
     body: { status: "resolved" } });
   expect(helpResolved.status === 200 && (await helpResolved.json()).request.status === "resolved",
     "Owner could not resolve a support request");
+  const ownerDashboardAfterResolve = await api(`/dashboard?org=${orgA.id}`, { cookie: alice.cookie });
+  expect((await ownerDashboardAfterResolve.text()).includes("Nessuna richiesta aperta."),
+    "Dashboard support count did not update after resolution");
   const ownResolved = await api("/api/v1/ai/help/mine", { cookie: carol.cookie, org: orgA.id });
   const ownResolvedBody = await ownResolved.json();
   expect(ownResolved.status === 200 && ownResolvedBody.requests.length === 1 &&
