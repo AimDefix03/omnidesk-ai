@@ -15,7 +15,29 @@ type HelpRow = {
   status: "open" | "resolved";
   created_at: Date;
   resolved_at?: Date | null;
+  cursor_time?: string;
 };
+
+const helpPageSize = 20;
+const cursorTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+
+function decodeHelpCursor(cursor?: string): [string, string] | null {
+  if (cursor === undefined) return null;
+  if (!cursor || cursor.length > 160 || !/^[A-Za-z0-9_-]+$/.test(cursor)) {
+    throw new ApiError(400, "invalid_help_cursor", "Invalid support page cursor");
+  }
+  try {
+    const decoded: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+    if (!Array.isArray(decoded) || decoded.length !== 2 || typeof decoded[0] !== "string" ||
+      typeof decoded[1] !== "string" || !cursorTimePattern.test(decoded[0]) || !uuidPattern.test(decoded[1]) ||
+      Number.isNaN(Date.parse(decoded[0])) || new Date(decoded[0]).toISOString().slice(0, 19) !== decoded[0].slice(0, 19)) {
+      throw new Error("Invalid cursor fields");
+    }
+    return [decoded[0], decoded[1]];
+  } catch {
+    throw new ApiError(400, "invalid_help_cursor", "Invalid support page cursor");
+  }
+}
 
 function mapHelp(row: HelpRow) {
   return { id: row.id, requesterUserId: row.requester_user_id, requestId: row.ai_request_id,
@@ -50,20 +72,26 @@ export async function createHelpRequest(actor: ActorContext, requestId: string) 
   return { request: mapHelp(existing.rows[0]), replayed: true };
 }
 
-export async function listHelpRequests(actor: ActorContext) {
+export async function listHelpRequests(actor: ActorContext, before?: string) {
   requireRole(actor, ["owner", "admin"]);
+  const cursor = decodeHelpCursor(before);
   const result = await getPool().query<HelpRow>(
     `SELECT h.id, h.requester_user_id, h.ai_request_id, h.status, h.created_at,
+            to_char(h.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
             a.help_reason, u.name AS requester_name, u.email AS requester_email
        FROM app.ai_help_requests h
        JOIN app.memberships manager ON manager.organization_id = h.organization_id AND manager.user_id = $2 AND manager.role IN ('owner', 'admin')
        JOIN app.ai_request_audit a ON a.id = h.ai_request_id AND a.organization_id = h.organization_id AND a.user_id = h.requester_user_id
        JOIN public."user" u ON u.id = h.requester_user_id
       WHERE h.organization_id = $1 AND h.status = 'open'
-      ORDER BY h.created_at DESC, h.id DESC LIMIT 100`,
-    [actor.organizationId, actor.userId],
+        AND ($3::timestamptz IS NULL OR (h.created_at, h.id) < ($3::timestamptz, $4::uuid))
+      ORDER BY h.created_at DESC, h.id DESC LIMIT ${helpPageSize + 1}`,
+    [actor.organizationId, actor.userId, cursor?.[0] ?? null, cursor?.[1] ?? null],
   );
-  return result.rows.map(mapHelp);
+  const page = result.rows.slice(0, helpPageSize);
+  const last = page.at(-1);
+  return { requests: page.map(mapHelp), nextCursor: result.rows.length > helpPageSize && last?.cursor_time
+    ? Buffer.from(JSON.stringify([last.cursor_time, last.id])).toString("base64url") : null };
 }
 
 export async function countOpenHelpRequests(actor: ActorContext): Promise<number> {

@@ -271,6 +271,24 @@ try {
   await page.getByText("Nessuna richiesta aperta.").waitFor();
   await page.goto(`${origin}/dashboard/ai/my-help?org=${secondOrg.id}`);
   await page.getByText("Gestita", { exact: true }).waitFor();
+  const requester = await testDb.query('SELECT id FROM public."user" WHERE email = $1', [alice.email]);
+  assert(requester.rows.length === 1, "Support pagination fixture user missing");
+  await testDb.query(`WITH audits AS (
+    INSERT INTO app.ai_request_audit
+      (id, organization_id, user_id, model, status, help_available, help_reason, created_at, completed_at)
+    SELECT pg_catalog.gen_random_uuid(), $1, $2, 'test', 'succeeded', true, 'previous_request',
+      CURRENT_TIMESTAMP - INTERVAL '1 day', CURRENT_TIMESTAMP - INTERVAL '1 day'
+      FROM generate_series(1, 21)
+    RETURNING id, organization_id, user_id, created_at
+  ) INSERT INTO app.ai_help_requests (organization_id, requester_user_id, ai_request_id, created_at)
+    SELECT organization_id, user_id, id, created_at FROM audits`, [secondOrg.id, requester.rows[0].id]);
+  await page.goto(`${origin}/dashboard/ai/help?org=${secondOrg.id}`);
+  await page.waitForFunction(() => document.querySelectorAll('section[aria-label="Richieste aperte"] li').length === 20);
+  await page.getByRole("link", { name: "Richieste precedenti" }).click();
+  await page.waitForURL(/before=/);
+  await page.waitForFunction(() => document.querySelectorAll('section[aria-label="Richieste aperte"] li').length === 1);
+  await page.getByRole("link", { name: "Torna alle più recenti" }).click();
+  await page.waitForFunction(() => document.querySelectorAll('section[aria-label="Richieste aperte"] li').length === 20);
   await page.goto(`${origin}/dashboard/ai?org=${secondOrg.id}`);
   await page.getByRole("textbox", { name: "Domanda" }).fill("Vorrei prenotare");
   await page.getByRole("button", { name: "Chiedi all’assistente" }).click();

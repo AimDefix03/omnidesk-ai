@@ -313,6 +313,43 @@ try {
   } catch (error) {
     if (error.code !== "42501") throw error;
   }
+  await testDb.query(`WITH audits AS (
+    INSERT INTO app.ai_request_audit
+      (id, organization_id, user_id, model, status, help_available, help_reason, created_at, completed_at)
+    SELECT pg_catalog.gen_random_uuid(), $1, $2, 'test', 'succeeded', true, 'previous_request',
+      CURRENT_TIMESTAMP - INTERVAL '1 day', CURRENT_TIMESTAMP - INTERVAL '1 day'
+      FROM generate_series(1, 22)
+    RETURNING id, organization_id, user_id, created_at
+  ) INSERT INTO app.ai_help_requests (organization_id, requester_user_id, ai_request_id, created_at)
+    SELECT organization_id, user_id, id, created_at FROM audits`, [orgA.id, carol.id]);
+  const firstHelpPageResponse = await api("/api/v1/ai/help", { cookie: alice.cookie, org: orgA.id });
+  const firstHelpPage = await firstHelpPageResponse.json();
+  expect(firstHelpPageResponse.status === 200 && firstHelpPage.requests.length === 20 && !!firstHelpPage.nextCursor,
+    "First support page was not bounded or had no continuation");
+  const secondHelpPageResponse = await api(`/api/v1/ai/help?before=${firstHelpPage.nextCursor}`, { cookie: alice.cookie, org: orgA.id });
+  const secondHelpPage = await secondHelpPageResponse.json();
+  const firstIds = new Set(firstHelpPage.requests.map((item) => item.id));
+  expect(secondHelpPageResponse.status === 200 && secondHelpPage.requests.length === 2 && secondHelpPage.nextCursor === null &&
+    secondHelpPage.requests.every((item) => !firstIds.has(item.id)),
+  "Older support requests were skipped or repeated at a shared timestamp");
+  const oldestHelp = await testDb.query("SELECT id FROM app.ai_help_requests WHERE organization_id = $1 AND status = 'open' ORDER BY created_at, id LIMIT 1", [orgA.id]);
+  expect(secondHelpPage.requests.some((item) => item.id === oldestHelp.rows[0].id),
+    "Oldest open support request was not reachable");
+  const firstPageHtml = await api(`/dashboard/ai/help?org=${orgA.id}`, { cookie: alice.cookie });
+  const firstPageText = await firstPageHtml.text();
+  expect(firstPageText.includes("Richieste precedenti") && !firstPageText.includes(oldestHelp.rows[0].id),
+    "First support page did not offer a link to older requests");
+  const olderPageHtml = await api(`/dashboard/ai/help?org=${orgA.id}&before=${firstHelpPage.nextCursor}`, { cookie: alice.cookie });
+  expect((await olderPageHtml.text()).includes(oldestHelp.rows[0].id), "Older support page did not render the oldest request");
+  const badHelpCursor = await api("/api/v1/ai/help?before=bad", { cookie: alice.cookie, org: orgA.id });
+  expect(badHelpCursor.status === 400 && (await badHelpCursor.json()).code === "invalid_help_cursor", "Malformed support cursor was accepted");
+  expect((await api(`/api/v1/ai/help?before=${firstHelpPage.nextCursor}`, { cookie: carol.cookie, org: orgA.id })).status === 403,
+    "Member read an older support page");
+  expect((await api(`/api/v1/ai/help?before=${firstHelpPage.nextCursor}`, { cookie: bob.cookie, org: orgA.id })).status === 404,
+    "Other tenant read an older support page");
+  const foreignCursorPage = await api(`/api/v1/ai/help?before=${firstHelpPage.nextCursor}`, { cookie: bob.cookie, org: orgB.id });
+  expect(foreignCursorPage.status === 200 && (await foreignCursorPage.json()).requests.length === 0,
+    "Support cursor leaked records into another tenant");
   const catalogB = await api("/api/v1/ai/chat", { method: "POST", cookie: bob.cookie, org: orgB.id, body: catalogQuestion });
   const catalogBAnswer = await catalogB.json();
   expect(catalogB.status === 200 && catalogBAnswer.services.length === 1 &&

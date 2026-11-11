@@ -6,7 +6,8 @@ import { assertSameOrigin, handleApi, readJsonObject } from "@/modules/identity/
 export const runtime = "nodejs";
 
 export function GET(request: Request) {
-  return handleApi(async () => ({ body: { requests: await listHelpRequests(await resolveActor(request)) } }));
+  return handleApi(async () => ({ body: await listHelpRequests(await resolveActor(request),
+    new URL(request.url).searchParams.get("before") ?? undefined) }));
 }
 
 export function POST(request: Request) {
