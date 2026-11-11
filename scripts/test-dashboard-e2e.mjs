@@ -289,6 +289,13 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('section[aria-label="Richieste aperte"] li').length === 1);
   await page.getByRole("link", { name: "Torna alle più recenti" }).click();
   await page.waitForFunction(() => document.querySelectorAll('section[aria-label="Richieste aperte"] li').length === 20);
+  await page.goto(`${origin}/dashboard/ai/my-help?org=${secondOrg.id}`);
+  await page.waitForFunction(() => document.querySelectorAll('section[aria-label="Stato delle mie richieste"] li').length === 20);
+  await page.getByRole("link", { name: "Richieste precedenti" }).click();
+  await page.waitForURL(/before=/);
+  await page.waitForFunction(() => document.querySelectorAll('section[aria-label="Stato delle mie richieste"] li').length === 2);
+  await page.getByRole("link", { name: "Torna alle più recenti" }).click();
+  await page.waitForFunction(() => document.querySelectorAll('section[aria-label="Stato delle mie richieste"] li').length === 20);
   await page.goto(`${origin}/dashboard/ai?org=${secondOrg.id}`);
   await page.getByRole("textbox", { name: "Domanda" }).fill("Vorrei prenotare");
   await page.getByRole("button", { name: "Chiedi all’assistente" }).click();

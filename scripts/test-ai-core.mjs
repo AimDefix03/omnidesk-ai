@@ -350,6 +350,27 @@ try {
   const foreignCursorPage = await api(`/api/v1/ai/help?before=${firstHelpPage.nextCursor}`, { cookie: bob.cookie, org: orgB.id });
   expect(foreignCursorPage.status === 200 && (await foreignCursorPage.json()).requests.length === 0,
     "Support cursor leaked records into another tenant");
+  const firstOwnPageResponse = await api("/api/v1/ai/help/mine", { cookie: carol.cookie, org: orgA.id });
+  const firstOwnPage = await firstOwnPageResponse.json();
+  expect(firstOwnPageResponse.status === 200 && firstOwnPage.requests.length === 20 && !!firstOwnPage.nextCursor &&
+    firstOwnPage.requests.some((item) => item.id === helpId && item.status === "resolved"),
+  "Personal support page lost the resolved request or its continuation");
+  const secondOwnPageResponse = await api(`/api/v1/ai/help/mine?before=${firstOwnPage.nextCursor}`, { cookie: carol.cookie, org: orgA.id });
+  const secondOwnPage = await secondOwnPageResponse.json();
+  const firstOwnIds = new Set(firstOwnPage.requests.map((item) => item.id));
+  expect(secondOwnPageResponse.status === 200 && secondOwnPage.requests.length === 3 && secondOwnPage.nextCursor === null &&
+    secondOwnPage.requests.every((item) => !firstOwnIds.has(item.id)) &&
+    secondOwnPage.requests.some((item) => item.id === oldestHelp.rows[0].id),
+  "Older personal requests were skipped or repeated");
+  const olderOwnPage = await api(`/dashboard/ai/my-help?org=${orgA.id}&before=${firstOwnPage.nextCursor}`, { cookie: carol.cookie });
+  expect((await olderOwnPage.text()).includes(oldestHelp.rows[0].id), "Personal page did not render the oldest request");
+  const badOwnCursor = await api("/api/v1/ai/help/mine?before=bad", { cookie: carol.cookie, org: orgA.id });
+  expect(badOwnCursor.status === 400 && (await badOwnCursor.json()).code === "invalid_help_cursor", "Malformed personal cursor was accepted");
+  expect((await api(`/api/v1/ai/help/mine?before=${firstOwnPage.nextCursor}`, { cookie: bob.cookie, org: orgA.id })).status === 404,
+    "Other tenant read an older personal page");
+  const foreignOwnCursorPage = await api(`/api/v1/ai/help/mine?before=${firstOwnPage.nextCursor}`, { cookie: bob.cookie, org: orgB.id });
+  expect(foreignOwnCursorPage.status === 200 && (await foreignOwnCursorPage.json()).requests.length === 0,
+    "Personal cursor leaked data into another tenant");
   const catalogB = await api("/api/v1/ai/chat", { method: "POST", cookie: bob.cookie, org: orgB.id, body: catalogQuestion });
   const catalogBAnswer = await catalogB.json();
   expect(catalogB.status === 200 && catalogBAnswer.services.length === 1 &&

@@ -48,6 +48,13 @@ function mapHelp(row: HelpRow) {
     ...(row.help_reason ? { reason: row.help_reason } : {}) };
 }
 
+function paginateHelpRows(rows: HelpRow[]) {
+  const page = rows.slice(0, helpPageSize);
+  const last = page.at(-1);
+  return { requests: page.map(mapHelp), nextCursor: rows.length > helpPageSize && last?.cursor_time
+    ? Buffer.from(JSON.stringify([last.cursor_time, last.id])).toString("base64url") : null };
+}
+
 export async function createHelpRequest(actor: ActorContext, requestId: string) {
   if (!uuidPattern.test(requestId)) throw new ApiError(422, "invalid_help_request", "Valid AI request ID required");
   const inserted = await getPool().query<HelpRow>(
@@ -88,10 +95,7 @@ export async function listHelpRequests(actor: ActorContext, before?: string) {
       ORDER BY h.created_at DESC, h.id DESC LIMIT ${helpPageSize + 1}`,
     [actor.organizationId, actor.userId, cursor?.[0] ?? null, cursor?.[1] ?? null],
   );
-  const page = result.rows.slice(0, helpPageSize);
-  const last = page.at(-1);
-  return { requests: page.map(mapHelp), nextCursor: result.rows.length > helpPageSize && last?.cursor_time
-    ? Buffer.from(JSON.stringify([last.cursor_time, last.id])).toString("base64url") : null };
+  return paginateHelpRows(result.rows);
 }
 
 export async function countOpenHelpRequests(actor: ActorContext): Promise<number> {
@@ -105,18 +109,21 @@ export async function countOpenHelpRequests(actor: ActorContext): Promise<number
   return result.rows[0]?.count ?? 0;
 }
 
-export async function listOwnHelpRequests(actor: ActorContext) {
+export async function listOwnHelpRequests(actor: ActorContext, before?: string) {
+  const cursor = decodeHelpCursor(before);
   const result = await getPool().query<HelpRow>(
     `SELECT h.id, h.requester_user_id, h.ai_request_id, h.status, h.created_at, h.resolved_at,
+            to_char(h.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
             a.help_reason
        FROM app.ai_help_requests h
        JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = h.requester_user_id
        JOIN app.ai_request_audit a ON a.id = h.ai_request_id AND a.organization_id = h.organization_id AND a.user_id = h.requester_user_id
       WHERE h.organization_id = $1 AND h.requester_user_id = $2
-      ORDER BY h.created_at DESC, h.id DESC LIMIT 100`,
-    [actor.organizationId, actor.userId],
+        AND ($3::timestamptz IS NULL OR (h.created_at, h.id) < ($3::timestamptz, $4::uuid))
+      ORDER BY h.created_at DESC, h.id DESC LIMIT ${helpPageSize + 1}`,
+    [actor.organizationId, actor.userId, cursor?.[0] ?? null, cursor?.[1] ?? null],
   );
-  return result.rows.map(mapHelp);
+  return paginateHelpRows(result.rows);
 }
 
 export async function assertHelpResolveAccess(actor: ActorContext, id: string) {
