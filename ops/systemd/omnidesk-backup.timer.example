@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily OmniDesk PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+RandomizedDelaySec=20m
+FixedRandomDelay=true
+Persistent=true
+
+[Install]
+WantedBy=timers.target

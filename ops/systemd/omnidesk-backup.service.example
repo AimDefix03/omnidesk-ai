@@ -1,0 +1,20 @@
+[Unit]
+Description=OmniDesk PostgreSQL backup
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/var/lib/omnidesk-backups
+
+[Service]
+Type=oneshot
+User=omnidesk
+Group=omnidesk-socket
+WorkingDirectory=/opt/omnidesk/current
+EnvironmentFile=/etc/omnidesk/backup.env
+StateDirectory=omnidesk-backups
+StateDirectoryMode=0700
+ExecStart=/opt/omnidesk/current/ops/backup-postgres.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+UMask=0077
