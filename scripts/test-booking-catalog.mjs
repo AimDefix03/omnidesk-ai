@@ -316,9 +316,9 @@ try {
   });
   const emailPort = await freePort();
   await new Promise((resolve) => mockEmailServer.listen(emailPort, "127.0.0.1", resolve));
-  async function runWorker() {
+  async function runWorker(port = emailPort) {
     const child = spawn(process.execPath, [fileURLToPath(new URL("notification-worker.mjs", import.meta.url))], {
-      cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RESEND_API_KEY: "test-key-not-real", RESEND_FROM_EMAIL: "test@example.invalid", RESEND_API_URL: `http://127.0.0.1:${emailPort}/emails` }, stdio: "ignore",
+      cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RESEND_API_KEY: "test-key-not-real", RESEND_FROM_EMAIL: "test@example.invalid", RESEND_API_URL: `http://127.0.0.1:${port}/emails` }, stdio: "ignore",
     });
     const code = await Promise.race([new Promise((resolve) => child.once("exit", resolve)), delay(15000).then(() => { child.kill("SIGKILL"); return -1; })]);
     assert(code === 0, `Email worker failed: ${code}`);
@@ -331,6 +331,60 @@ try {
   const remainingEvents = await testDb.query("SELECT count(*)::int AS count FROM app.outbox_events WHERE organization_id = $1 AND status IN ('pending', 'processing')", [orgA]);
   assert(remainingEvents.rows[0].count === 0 && deliveries.length >= 2, "Worker did not settle retryable events");
   assert(deliveries.every((item) => typeof item.key === "string" && item.body.to.length === 1), "Worker sent email without stable idempotency key or recipient");
+  await new Promise((resolve) => mockEmailServer.close(resolve));
+  mockEmailServer = null;
+  const currentDelivered = await testDb.query(`SELECT e.id FROM app.outbox_events e
+    JOIN app.appointments a ON a.id = e.appointment_id AND a.organization_id = e.organization_id
+    WHERE e.organization_id = $1 AND e.status = 'succeeded' AND e.appointment_version = a.version LIMIT 1`, [orgA]);
+  const reclaimedId = currentDelivered.rows[0]?.id;
+  assert(reclaimedId, "No current delivered event available for lease recovery test");
+  await testDb.query(`UPDATE app.outbox_events SET status = 'pending', attempt_count = 0,
+    next_attempt_at = CURRENT_TIMESTAMP, processed_at = NULL, external_id = NULL, last_error_code = NULL, locked_at = NULL
+    WHERE id = $1`, [reclaimedId]);
+  let releaseFirst;
+  let firstReceived;
+  const firstRequest = new Promise((resolve) => { firstReceived = resolve; });
+  let releaseSecond;
+  let secondReceived;
+  const secondRequest = new Promise((resolve) => { secondReceived = resolve; });
+  let emailRequests = 0;
+  mockEmailServer = createHttpServer(async (request, response) => {
+    for await (const chunk of request) void chunk;
+    emailRequests += 1;
+    if (emailRequests === 1) {
+      firstReceived();
+      await new Promise((resolve) => { releaseFirst = resolve; });
+      response.writeHead(503);
+    } else {
+      secondReceived();
+      await new Promise((resolve) => { releaseSecond = resolve; });
+      response.writeHead(200, { "content-type": "application/json" });
+    }
+    response.end(JSON.stringify({ id: randomUUID() }));
+  });
+  const racePort = await freePort();
+  await new Promise((resolve) => mockEmailServer.listen(racePort, "127.0.0.1", resolve));
+  const staleWorker = runWorker(racePort);
+  let recoveredWorker;
+  try {
+    await Promise.race([firstRequest, delay(5000).then(() => { throw new Error("First worker did not reach email provider"); })]);
+    const expiredLease = await testDb.query(`UPDATE app.outbox_events SET locked_at = CURRENT_TIMESTAMP - INTERVAL '6 minutes'
+      WHERE id = $1 AND status = 'processing'`, [reclaimedId]);
+    assert(expiredLease.rowCount === 1, "First worker did not hold the expected lease");
+    recoveredWorker = runWorker(racePort);
+    await Promise.race([secondRequest, delay(5000).then(() => { throw new Error("Second worker did not reclaim the event"); })]);
+    releaseFirst();
+    await staleWorker;
+    releaseSecond();
+    await recoveredWorker;
+  } finally {
+    releaseFirst?.();
+    releaseSecond?.();
+    await Promise.allSettled([staleWorker, recoveredWorker].filter(Boolean));
+  }
+  const fenced = await testDb.query("SELECT status, attempt_count FROM app.outbox_events WHERE id = $1", [reclaimedId]);
+  assert(emailRequests === 2 && fenced.rows[0]?.status === "succeeded" && fenced.rows[0]?.attempt_count === 2,
+    "Stale worker overwrote the reclaimed delivery result");
   await new Promise((resolve) => mockEmailServer.close(resolve));
   mockEmailServer = null;
   const appointmentPage = await api(`/dashboard/booking/appointments?org=${orgA}`, { cookie: alice.cookie });

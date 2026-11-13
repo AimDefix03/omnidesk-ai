@@ -47,8 +47,8 @@ async function finish(event, status, externalId = null, code = null, retrySecond
      SET status = $2, external_id = $3, last_error_code = $4, locked_at = NULL,
          next_attempt_at = CURRENT_TIMESTAMP + ($5::integer * INTERVAL '1 second'),
          processed_at = CASE WHEN $2 = 'pending' THEN NULL ELSE CURRENT_TIMESTAMP END
-     WHERE id = $1 AND organization_id = $6 AND status = 'processing'`,
-  [event.id, status, externalId, code, retrySeconds, event.organization_id]);
+     WHERE id = $1 AND organization_id = $6 AND status = 'processing' AND attempt_count = $7`,
+  [event.id, status, externalId, code, retrySeconds, event.organization_id, event.attempt_count]);
 }
 
 async function processEvent(event) {
