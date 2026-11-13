@@ -67,9 +67,19 @@ try {
   assert(entry && Number(entry[1]) < 60 && Number(entry[2]) < 24, "Invalid daily backup cron entry");
 
   await copyFile(join(root, "ops/backup-postgres.sh"), join(temp, "backup-postgres.sh"));
+  await writeFile(join(temp, "interrupted-pg-dump.sh"), [
+    "#!/bin/sh",
+    "[ \"$1\" = '-Fc' ] && [ \"$2\" = '--no-owner' ] && [ \"$3\" = '--file' ] || exit 91",
+    "printf 'incomplete' > \"$4\"",
+    "parent=$(awk '/^PPid:/ {print $2}' /proc/$$/status)",
+    "kill -TERM \"$parent\"",
+    "exit 0",
+    "",
+  ].join("\n"));
   await writeFile(join(temp, "root.cron"), "* * * * * /usr/local/bin/backup-postgres.sh >> /tmp/backup-job.log 2>&1\n", { mode: 0o600 });
   await writeFile(join(temp, "Dockerfile"), [
     "FROM postgres:18.6-alpine3.23", "COPY backup-postgres.sh /usr/local/bin/backup-postgres.sh",
+    "COPY interrupted-pg-dump.sh /usr/local/bin/interrupted-pg-dump.sh",
     "COPY root.cron /etc/crontabs/root", "RUN chmod 755 /usr/local/bin/backup-postgres.sh && chmod 600 /etc/crontabs/root", "",
   ].join("\n"));
   await docker("build", "-q", "-t", image, temp);
@@ -104,6 +114,14 @@ try {
     "-e", "BACKUP_DB_USER=unused", "-e", "BACKUP_DB_NAME=unused", "-e", "PGPASSWORD=backup-test-password-sentinel",
     "-e", "BACKUP_DIR=/tmp/failed-backup", image, "sh", "-c",
     "mkdir -m 700 /tmp/failed-backup; if /usr/local/bin/backup-postgres.sh >/tmp/failed.log 2>&1; then exit 1; fi; grep -q 'pg_dump: error:' /tmp/failed.log && test -z \"$(ls -A /tmp/failed-backup)\" && ! grep -q 'Backup created:' /tmp/failed.log && ! grep -q 'backup-test-password-sentinel' /tmp/failed.log");
+  await docker("run", "--rm", "-e", "BACKUP_DB_HOST=127.0.0.1", "-e", "BACKUP_DB_PORT=1",
+    "-e", "BACKUP_DB_USER=unused", "-e", "BACKUP_DB_NAME=unused", "-e", "PGPASSWORD=unused",
+    "-e", "BACKUP_DIR=/tmp/interrupted-backup", image, "sh", "-c",
+    "mkdir -m 700 /tmp/interrupted-backup /tmp/fakebin; ln -s /usr/local/bin/interrupted-pg-dump.sh /tmp/fakebin/pg_dump; "
+      + "chmod 755 /usr/local/bin/interrupted-pg-dump.sh; "
+      + "set +e; PATH=/tmp/fakebin:$PATH /usr/local/bin/backup-postgres.sh >/tmp/interrupted.log 2>&1; result=$?; "
+      + "test \"$result\" -eq 143 && test -z \"$(ls -A /tmp/interrupted-backup)\" "
+      + "&& ! grep -q 'Backup created:' /tmp/interrupted.log");
   await docker("volume", "create", volume);
   await docker("run", "-d", "--name", container, "--add-host", "host.docker.internal:host-gateway",
     "-v", `${volume}:/backup`, "-e", "BACKUP_DB_HOST=host.docker.internal",

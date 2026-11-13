@@ -20,7 +20,10 @@ case "$BACKUP_DIR" in /*) ;; *) fail "BACKUP_DIR must be absolute" ;; esac
 
 umask 077
 partial=$(mktemp "$BACKUP_DIR/.partial.XXXXXXXX")
-trap 'rm -f "$partial"' EXIT HUP INT TERM
+trap 'rm -f "$partial"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 PGHOST=$BACKUP_DB_HOST PGPORT=$BACKUP_DB_PORT PGUSER=$BACKUP_DB_USER PGDATABASE=$BACKUP_DB_NAME \
   pg_dump -Fc --no-owner --file "$partial"
