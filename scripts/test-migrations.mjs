@@ -69,13 +69,40 @@ try {
   if (policy.role !== "omnidesk_app" || !policy.app_usage || policy.app_create || !policy.organization_select || !policy.organization_insert || !policy.organization_update || !policy.organization_delete || policy.organization_truncate || policy.migration_history_read) {
     throw new Error("runtime database grants are not least-privilege");
   }
+  const bookingGrants = (await runtimeDb.query(`SELECT
+    has_table_privilege(current_user, 'app.services', 'UPDATE') AS service_update,
+    has_table_privilege(current_user, 'app.services', 'DELETE') AS service_delete,
+    has_table_privilege(current_user, 'app.staff', 'UPDATE') AS staff_update,
+    has_table_privilege(current_user, 'app.staff', 'DELETE') AS staff_delete,
+    has_table_privilege(current_user, 'app.staff_services', 'UPDATE') AS assignment_update,
+    has_table_privilege(current_user, 'app.staff_services', 'DELETE') AS assignment_delete,
+    has_table_privilege(current_user, 'app.weekly_hours', 'UPDATE') AS hours_update,
+    has_table_privilege(current_user, 'app.weekly_hours', 'DELETE') AS hours_delete,
+    has_table_privilege(current_user, 'app.staff_closures', 'UPDATE') AS closure_update,
+    has_table_privilege(current_user, 'app.staff_closures', 'DELETE') AS closure_delete,
+    has_table_privilege(current_user, 'app.appointments', 'UPDATE') AS appointment_update,
+    has_table_privilege(current_user, 'app.appointments', 'DELETE') AS appointment_delete,
+    has_table_privilege(current_user, 'app.booking_idempotency', 'UPDATE') AS idempotency_update,
+    has_table_privilege(current_user, 'app.booking_idempotency', 'DELETE') AS idempotency_delete,
+    has_table_privilege(current_user, 'app.outbox_events', 'UPDATE') AS outbox_update,
+    has_table_privilege(current_user, 'app.outbox_events', 'DELETE') AS outbox_delete`)).rows[0];
+  const expectedBookingGrants = {
+    service_update: false, service_delete: false, staff_update: true, staff_delete: false,
+    assignment_update: false, assignment_delete: false, hours_update: false, hours_delete: true,
+    closure_update: false, closure_delete: true, appointment_update: true, appointment_delete: false,
+    idempotency_update: true, idempotency_delete: false, outbox_update: true, outbox_delete: false,
+  };
+  for (const [privilege, expected] of Object.entries(expectedBookingGrants)) {
+    if (bookingGrants[privilege] !== expected) throw new Error(`Unexpected runtime booking grant: ${privilege}`);
+  }
   const inserted = await runtimeDb.query(
     "INSERT INTO app.organizations (name, time_zone) VALUES ('Grant test', 'Europe/Rome') RETURNING id",
   );
   const read = await runtimeDb.query("SELECT name FROM app.organizations WHERE id = $1", [inserted.rows[0].id]);
   if (read.rows[0]?.name !== "Grant test") throw new Error("runtime role cannot read its permitted table");
   await runtimeDb.query("DELETE FROM app.organizations WHERE id = $1", [inserted.rows[0].id]);
-  for (const sql of ["SELECT * FROM public.pgmigrations", "TRUNCATE app.organizations", "CREATE TABLE app.forbidden (id integer)"]) {
+  for (const sql of ["SELECT * FROM public.pgmigrations", "TRUNCATE app.organizations", "CREATE TABLE app.forbidden (id integer)",
+    "DELETE FROM app.outbox_events WHERE false", "UPDATE app.services SET active = active WHERE false"]) {
     try {
       await runtimeDb.query(sql);
       throw new Error(`runtime role unexpectedly executed: ${sql}`);
