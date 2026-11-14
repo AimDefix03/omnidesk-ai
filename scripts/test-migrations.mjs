@@ -54,73 +54,59 @@ try {
   }
 
   await runtimeDb.connect();
-  const grants = await runtimeDb.query(
-    `SELECT current_user AS role,
-            has_schema_privilege(current_user, 'app', 'USAGE') AS app_usage,
-            has_schema_privilege(current_user, 'app', 'CREATE') AS app_create,
-            has_table_privilege(current_user, 'app.organizations', 'SELECT') AS organization_select,
-            has_table_privilege(current_user, 'app.organizations', 'INSERT') AS organization_insert,
-            has_table_privilege(current_user, 'app.organizations', 'UPDATE') AS organization_update,
-            has_table_privilege(current_user, 'app.organizations', 'DELETE') AS organization_delete,
-            has_table_privilege(current_user, 'app.organizations', 'TRUNCATE') AS organization_truncate,
-            has_table_privilege(current_user, 'public.pgmigrations', 'SELECT') AS migration_history_read`,
-  );
-  const policy = grants.rows[0];
-  if (policy.role !== "omnidesk_app" || !policy.app_usage || policy.app_create || !policy.organization_select || !policy.organization_insert || policy.organization_update || policy.organization_delete || policy.organization_truncate || policy.migration_history_read) {
-    throw new Error("runtime database grants are not least-privilege");
+  const grants = (await runtimeDb.query(`SELECT current_user AS role,
+    has_schema_privilege(current_user, 'app', 'USAGE') AS app_usage,
+    has_schema_privilege(current_user, 'app', 'CREATE') AS app_create,
+    has_schema_privilege(current_user, 'public', 'USAGE') AS public_usage,
+    has_schema_privilege(current_user, 'public', 'CREATE') AS public_create`)).rows[0];
+  if (grants.role !== "omnidesk_app" || !grants.app_usage || grants.app_create ||
+      !grants.public_usage || grants.public_create) {
+    throw new Error("runtime database schema grants are not least-privilege");
   }
-  const identityAiGrants = (await runtimeDb.query(`SELECT
-    has_table_privilege(current_user, 'app.memberships', 'SELECT') AS membership_select,
-    has_table_privilege(current_user, 'app.memberships', 'INSERT') AS membership_insert,
-    has_table_privilege(current_user, 'app.memberships', 'UPDATE') AS membership_update,
-    has_table_privilege(current_user, 'app.memberships', 'DELETE') AS membership_delete,
-    has_table_privilege(current_user, 'app.knowledge_documents', 'SELECT') AS knowledge_select,
-    has_table_privilege(current_user, 'app.knowledge_documents', 'INSERT') AS knowledge_insert,
-    has_table_privilege(current_user, 'app.knowledge_documents', 'UPDATE') AS knowledge_update,
-    has_table_privilege(current_user, 'app.knowledge_documents', 'DELETE') AS knowledge_delete,
-    has_table_privilege(current_user, 'app.ai_daily_usage', 'INSERT') AS usage_insert,
-    has_table_privilege(current_user, 'app.ai_daily_usage', 'UPDATE') AS usage_update,
-    has_table_privilege(current_user, 'app.ai_request_audit', 'INSERT') AS audit_insert,
-    has_table_privilege(current_user, 'app.ai_request_audit', 'UPDATE') AS audit_update,
-    has_table_privilege(current_user, 'app.ai_help_requests', 'DELETE') AS help_delete`)).rows[0];
-  const expectedIdentityAiGrants = {
-    membership_select: true, membership_insert: true, membership_update: true, membership_delete: false,
-    knowledge_select: true, knowledge_insert: true, knowledge_update: true, knowledge_delete: false,
-    usage_insert: true, usage_update: true, audit_insert: true, audit_update: true, help_delete: false,
-  };
-  for (const [privilege, expected] of Object.entries(expectedIdentityAiGrants)) {
-    if (identityAiGrants[privilege] !== expected) throw new Error(`Unexpected runtime identity/AI grant: ${privilege}`);
+  const expectedTablePrivileges = new Map([
+    ["app.ai_daily_usage", "SELECT,INSERT,UPDATE"],
+    ["app.ai_help_requests", "SELECT,INSERT,UPDATE"],
+    ["app.ai_request_audit", "SELECT,INSERT,UPDATE"],
+    ["app.app_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
+    ["app.appointments", "SELECT,INSERT,UPDATE"],
+    ["app.auth_ip_limits", "SELECT,INSERT,UPDATE,DELETE"],
+    ["app.booking_idempotency", "SELECT,INSERT,UPDATE"],
+    ["app.booking_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
+    ["app.knowledge_documents", "SELECT,INSERT,UPDATE"],
+    ["app.memberships", "SELECT,INSERT,UPDATE"],
+    ["app.organizations", "SELECT,INSERT"],
+    ["app.outbox_events", "SELECT,INSERT,UPDATE"],
+    ["app.public_booking_ip_limits", "SELECT,INSERT,UPDATE,DELETE"],
+    ["app.public_booking_links", "SELECT,INSERT,UPDATE"],
+    ["app.services", "SELECT,INSERT"],
+    ["app.staff", "SELECT,INSERT,UPDATE"],
+    ["app.staff_closures", "SELECT,INSERT,DELETE"],
+    ["app.staff_services", "SELECT,INSERT"],
+    ["app.weekly_hours", "SELECT,INSERT,DELETE"],
+    ["public.account", "SELECT,INSERT,UPDATE,DELETE"],
+    ["public.pgmigrations", ""],
+    ["public.session", "SELECT,INSERT,UPDATE,DELETE"],
+    ["public.user", "SELECT,INSERT,UPDATE,DELETE"],
+    ["public.verification", "SELECT,INSERT,UPDATE,DELETE"],
+  ]);
+  const tableGrants = await runtimeDb.query(`SELECT n.nspname || '.' || c.relname AS table_name,
+    array_to_string(ARRAY(
+      SELECT right_name FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE',
+        'TRUNCATE', 'REFERENCES', 'TRIGGER']::text[]) WITH ORDINALITY AS rights(right_name, position)
+      WHERE has_table_privilege(current_user, c.oid, right_name)
+      ORDER BY position
+    ), ',') AS privileges
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname IN ('app', 'public') AND c.relkind IN ('r', 'p')
+    ORDER BY table_name`);
+  if (tableGrants.rows.length !== expectedTablePrivileges.size) {
+    throw new Error(`Unexpected runtime table inventory: ${tableGrants.rows.length} tables`);
   }
-  const bookingGrants = (await runtimeDb.query(`SELECT
-    has_table_privilege(current_user, 'app.services', 'UPDATE') AS service_update,
-    has_table_privilege(current_user, 'app.services', 'DELETE') AS service_delete,
-    has_table_privilege(current_user, 'app.staff', 'UPDATE') AS staff_update,
-    has_table_privilege(current_user, 'app.staff', 'DELETE') AS staff_delete,
-    has_table_privilege(current_user, 'app.staff_services', 'UPDATE') AS assignment_update,
-    has_table_privilege(current_user, 'app.staff_services', 'DELETE') AS assignment_delete,
-    has_table_privilege(current_user, 'app.weekly_hours', 'UPDATE') AS hours_update,
-    has_table_privilege(current_user, 'app.weekly_hours', 'DELETE') AS hours_delete,
-    has_table_privilege(current_user, 'app.staff_closures', 'UPDATE') AS closure_update,
-    has_table_privilege(current_user, 'app.staff_closures', 'DELETE') AS closure_delete,
-    has_table_privilege(current_user, 'app.appointments', 'UPDATE') AS appointment_update,
-    has_table_privilege(current_user, 'app.appointments', 'DELETE') AS appointment_delete,
-    has_table_privilege(current_user, 'app.booking_idempotency', 'UPDATE') AS idempotency_update,
-    has_table_privilege(current_user, 'app.booking_idempotency', 'DELETE') AS idempotency_delete,
-    has_table_privilege(current_user, 'app.outbox_events', 'UPDATE') AS outbox_update,
-    has_table_privilege(current_user, 'app.outbox_events', 'DELETE') AS outbox_delete,
-    has_table_privilege(current_user, 'app.public_booking_links', 'SELECT') AS public_link_select,
-    has_table_privilege(current_user, 'app.public_booking_links', 'INSERT') AS public_link_insert,
-    has_table_privilege(current_user, 'app.public_booking_links', 'UPDATE') AS public_link_update,
-    has_table_privilege(current_user, 'app.public_booking_links', 'DELETE') AS public_link_delete`)).rows[0];
-  const expectedBookingGrants = {
-    service_update: false, service_delete: false, staff_update: true, staff_delete: false,
-    assignment_update: false, assignment_delete: false, hours_update: false, hours_delete: true,
-    closure_update: false, closure_delete: true, appointment_update: true, appointment_delete: false,
-    idempotency_update: true, idempotency_delete: false, outbox_update: true, outbox_delete: false,
-    public_link_select: true, public_link_insert: true, public_link_update: true, public_link_delete: false,
-  };
-  for (const [privilege, expected] of Object.entries(expectedBookingGrants)) {
-    if (bookingGrants[privilege] !== expected) throw new Error(`Unexpected runtime booking grant: ${privilege}`);
+  for (const row of tableGrants.rows) {
+    const expected = expectedTablePrivileges.get(row.table_name);
+    if (expected === undefined || row.privileges !== expected) {
+      throw new Error(`Unexpected runtime table grants for ${row.table_name}: ${row.privileges}`);
+    }
   }
   const inserted = await runtimeDb.query(
     "INSERT INTO app.organizations (name, time_zone) VALUES ('Grant test', 'Europe/Rome') RETURNING id",
