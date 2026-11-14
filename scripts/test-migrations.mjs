@@ -66,8 +66,30 @@ try {
             has_table_privilege(current_user, 'public.pgmigrations', 'SELECT') AS migration_history_read`,
   );
   const policy = grants.rows[0];
-  if (policy.role !== "omnidesk_app" || !policy.app_usage || policy.app_create || !policy.organization_select || !policy.organization_insert || !policy.organization_update || !policy.organization_delete || policy.organization_truncate || policy.migration_history_read) {
+  if (policy.role !== "omnidesk_app" || !policy.app_usage || policy.app_create || !policy.organization_select || !policy.organization_insert || policy.organization_update || policy.organization_delete || policy.organization_truncate || policy.migration_history_read) {
     throw new Error("runtime database grants are not least-privilege");
+  }
+  const identityAiGrants = (await runtimeDb.query(`SELECT
+    has_table_privilege(current_user, 'app.memberships', 'SELECT') AS membership_select,
+    has_table_privilege(current_user, 'app.memberships', 'INSERT') AS membership_insert,
+    has_table_privilege(current_user, 'app.memberships', 'UPDATE') AS membership_update,
+    has_table_privilege(current_user, 'app.memberships', 'DELETE') AS membership_delete,
+    has_table_privilege(current_user, 'app.knowledge_documents', 'SELECT') AS knowledge_select,
+    has_table_privilege(current_user, 'app.knowledge_documents', 'INSERT') AS knowledge_insert,
+    has_table_privilege(current_user, 'app.knowledge_documents', 'UPDATE') AS knowledge_update,
+    has_table_privilege(current_user, 'app.knowledge_documents', 'DELETE') AS knowledge_delete,
+    has_table_privilege(current_user, 'app.ai_daily_usage', 'INSERT') AS usage_insert,
+    has_table_privilege(current_user, 'app.ai_daily_usage', 'UPDATE') AS usage_update,
+    has_table_privilege(current_user, 'app.ai_request_audit', 'INSERT') AS audit_insert,
+    has_table_privilege(current_user, 'app.ai_request_audit', 'UPDATE') AS audit_update,
+    has_table_privilege(current_user, 'app.ai_help_requests', 'DELETE') AS help_delete`)).rows[0];
+  const expectedIdentityAiGrants = {
+    membership_select: true, membership_insert: true, membership_update: true, membership_delete: false,
+    knowledge_select: true, knowledge_insert: true, knowledge_update: true, knowledge_delete: false,
+    usage_insert: true, usage_update: true, audit_insert: true, audit_update: true, help_delete: false,
+  };
+  for (const [privilege, expected] of Object.entries(expectedIdentityAiGrants)) {
+    if (identityAiGrants[privilege] !== expected) throw new Error(`Unexpected runtime identity/AI grant: ${privilege}`);
   }
   const bookingGrants = (await runtimeDb.query(`SELECT
     has_table_privilege(current_user, 'app.services', 'UPDATE') AS service_update,
@@ -100,9 +122,10 @@ try {
   );
   const read = await runtimeDb.query("SELECT name FROM app.organizations WHERE id = $1", [inserted.rows[0].id]);
   if (read.rows[0]?.name !== "Grant test") throw new Error("runtime role cannot read its permitted table");
-  await runtimeDb.query("DELETE FROM app.organizations WHERE id = $1", [inserted.rows[0].id]);
   for (const sql of ["SELECT * FROM public.pgmigrations", "TRUNCATE app.organizations", "CREATE TABLE app.forbidden (id integer)",
-    "DELETE FROM app.outbox_events WHERE false", "UPDATE app.services SET active = active WHERE false"]) {
+    "DELETE FROM app.outbox_events WHERE false", "UPDATE app.services SET active = active WHERE false",
+    "UPDATE app.organizations SET name = name WHERE false", "DELETE FROM app.organizations WHERE false",
+    "DELETE FROM app.memberships WHERE false", "DELETE FROM app.knowledge_documents WHERE false"]) {
     try {
       await runtimeDb.query(sql);
       throw new Error(`runtime role unexpectedly executed: ${sql}`);
