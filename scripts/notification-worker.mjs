@@ -3,16 +3,16 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const apiKey = process.env.RESEND_API_KEY;
 const from = process.env.RESEND_FROM_EMAIL;
+if (!apiKey || !from) {
+  console.error("Email worker configuration missing: RESEND_API_KEY and RESEND_FROM_EMAIL are required");
+  process.exit(78);
+}
+if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
 const endpoint = process.env.RESEND_API_URL ?? "https://api.resend.com/emails";
 const parsedEndpoint = new URL(endpoint);
 if (parsedEndpoint.protocol !== "https:" && !(parsedEndpoint.protocol === "http:" && ["127.0.0.1", "localhost"].includes(parsedEndpoint.hostname))) {
   throw new Error("RESEND_API_URL must use HTTPS or localhost");
 }
-if (!apiKey || !from) {
-  console.log("Email worker inactive: RESEND_API_KEY and RESEND_FROM_EMAIL are required");
-  process.exit(0);
-}
-if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
 const loop = process.argv.includes("--loop");

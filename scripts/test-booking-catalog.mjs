@@ -304,6 +304,19 @@ try {
   assert(!pruned.error && pruned.status === 0, "IP counter pruning failed");
   assert((await testDb.query("SELECT count(*)::integer AS count FROM app.public_booking_ip_limits")).rows[0].count === 0, "Expired IP hash retained after pruning");
 
+  const queuedBeforeMissingConfig = (await testDb.query("SELECT count(*)::integer AS count FROM app.outbox_events WHERE status = 'pending'")).rows[0].count;
+  for (const [args, key, from] of [[[], "", "test@example.invalid"], [["--loop"], "secret-test-sentinel", ""]]) {
+    const inactive = spawnSync(process.execPath, [fileURLToPath(new URL("notification-worker.mjs", import.meta.url)), ...args], {
+      cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RESEND_API_KEY: key, RESEND_FROM_EMAIL: from },
+      encoding: "utf8",
+    });
+    assert(inactive.status === 78 && inactive.stderr.includes("Email worker configuration missing") &&
+      !`${inactive.stdout}${inactive.stderr}`.includes("secret-test-sentinel"),
+    "Email worker did not report missing credentials safely");
+  }
+  assert((await testDb.query("SELECT count(*)::integer AS count FROM app.outbox_events WHERE status = 'pending'")).rows[0].count === queuedBeforeMissingConfig,
+    "Email worker consumed an event without credentials");
+
   let failFirstEmail = true;
   const deliveries = [];
   mockEmailServer = createHttpServer(async (request, response) => {
