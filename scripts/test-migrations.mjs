@@ -107,12 +107,17 @@ try {
     has_table_privilege(current_user, 'app.booking_idempotency', 'UPDATE') AS idempotency_update,
     has_table_privilege(current_user, 'app.booking_idempotency', 'DELETE') AS idempotency_delete,
     has_table_privilege(current_user, 'app.outbox_events', 'UPDATE') AS outbox_update,
-    has_table_privilege(current_user, 'app.outbox_events', 'DELETE') AS outbox_delete`)).rows[0];
+    has_table_privilege(current_user, 'app.outbox_events', 'DELETE') AS outbox_delete,
+    has_table_privilege(current_user, 'app.public_booking_links', 'SELECT') AS public_link_select,
+    has_table_privilege(current_user, 'app.public_booking_links', 'INSERT') AS public_link_insert,
+    has_table_privilege(current_user, 'app.public_booking_links', 'UPDATE') AS public_link_update,
+    has_table_privilege(current_user, 'app.public_booking_links', 'DELETE') AS public_link_delete`)).rows[0];
   const expectedBookingGrants = {
     service_update: false, service_delete: false, staff_update: true, staff_delete: false,
     assignment_update: false, assignment_delete: false, hours_update: false, hours_delete: true,
     closure_update: false, closure_delete: true, appointment_update: true, appointment_delete: false,
     idempotency_update: true, idempotency_delete: false, outbox_update: true, outbox_delete: false,
+    public_link_select: true, public_link_insert: true, public_link_update: true, public_link_delete: false,
   };
   for (const [privilege, expected] of Object.entries(expectedBookingGrants)) {
     if (bookingGrants[privilege] !== expected) throw new Error(`Unexpected runtime booking grant: ${privilege}`);
@@ -125,7 +130,8 @@ try {
   for (const sql of ["SELECT * FROM public.pgmigrations", "TRUNCATE app.organizations", "CREATE TABLE app.forbidden (id integer)",
     "DELETE FROM app.outbox_events WHERE false", "UPDATE app.services SET active = active WHERE false",
     "UPDATE app.organizations SET name = name WHERE false", "DELETE FROM app.organizations WHERE false",
-    "DELETE FROM app.memberships WHERE false", "DELETE FROM app.knowledge_documents WHERE false"]) {
+    "DELETE FROM app.memberships WHERE false", "DELETE FROM app.knowledge_documents WHERE false",
+    "DELETE FROM app.public_booking_links WHERE false"]) {
     try {
       await runtimeDb.query(sql);
       throw new Error(`runtime role unexpectedly executed: ${sql}`);
