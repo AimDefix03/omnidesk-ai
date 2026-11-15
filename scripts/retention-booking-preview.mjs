@@ -25,6 +25,7 @@ try {
             ))::integer AS pending_notification_count
        FROM app.appointments a
       WHERE a.organization_id = $1
+        AND a.customer_anonymized_at IS NULL
         AND ((a.status = 'confirmed' AND a.ends_at < CURRENT_TIMESTAMP - INTERVAL '90 days')
           OR (a.status = 'cancelled' AND a.cancelled_at < CURRENT_TIMESTAMP - INTERVAL '90 days'))`,
     [organizationId],

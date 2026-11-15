@@ -405,6 +405,21 @@ try {
   const deniedAppointmentPage = await api(`/dashboard/booking/appointments?org=${orgA}`, { cookie: bob.cookie });
   assert(!(await deniedAppointmentPage.text()).includes("Cliente test"), "Cross-tenant appointment page leaked customer data");
 
+  const removedContactAppointment = (await testDb.query("SELECT appointment_id FROM app.outbox_events WHERE id = $1", [reclaimedId])).rows[0].appointment_id;
+  await testDb.query(`UPDATE app.appointments SET customer_name = NULL, customer_contact = NULL,
+    customer_anonymized_at = CURRENT_TIMESTAMP WHERE organization_id = $1 AND id = $2`, [orgA, removedContactAppointment]);
+  const removedContactEvent = (await testDb.query(`INSERT INTO app.outbox_events
+    (organization_id, appointment_id, event_type, appointment_version)
+    SELECT organization_id, id, 'appointment.created', version FROM app.appointments
+    WHERE organization_id = $1 AND id = $2 RETURNING id`, [orgA, removedContactAppointment])).rows[0].id;
+  await runWorker();
+  const removedDelivery = (await testDb.query("SELECT status, last_error_code FROM app.outbox_events WHERE id = $1", [removedContactEvent])).rows[0];
+  assert(removedDelivery.status === "skipped" && removedDelivery.last_error_code === "contact_removed",
+    "Worker did not skip a synthetic appointment without customer contact");
+  const removedContactPage = await api(`/dashboard/booking/appointments?org=${orgA}`, { cookie: alice.cookie });
+  assert(removedContactPage.status === 200 && (await removedContactPage.text()).includes("Dati cliente rimossi"),
+    "Owner page did not handle a synthetic appointment without customer data");
+
   const bobCounterBefore = (await testDb.query("SELECT mutation_count FROM app.booking_user_limits WHERE user_id = $1", [bob.id])).rows[0].mutation_count;
   await testDb.query("UPDATE app.booking_user_limits SET mutation_count = 59 WHERE user_id = $1", [alice.id]);
   const limitRace = await Promise.all([1, 2].map(() => api("/api/v1/booking/services", { method: "POST", cookie: alice.cookie, org: orgA, body: { name: "" } })));

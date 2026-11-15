@@ -99,12 +99,35 @@ try {
     "Preview leaked tenant A counts into tenant B");
   const absent = preview(randomUUID());
   expect(absent.candidateCount === 0 && absent.pendingNotificationCount === 0, "Unknown tenant preview exposed data");
+  try {
+    await db.query("UPDATE app.appointments SET customer_contact = NULL WHERE organization_id = $1 AND id = $2", [orgA, oldA]);
+    throw new Error("Partial customer removal was accepted");
+  } catch (error) {
+    if (error.code !== "23514") throw error;
+  }
+  await db.query(
+    "UPDATE app.appointments SET customer_name = NULL, customer_contact = NULL, customer_anonymized_at = CURRENT_TIMESTAMP WHERE organization_id = $1 AND id = $2",
+    [orgA, oldA],
+  );
+  const afterAnonymization = preview(orgA);
+  expect(afterAnonymization.candidateCount === 1 && afterAnonymization.pendingNotificationCount === 0,
+    "Preview counted a synthetic appointment whose customer fields were already removed");
   const invalid = spawnSync(process.execPath, [previewCli], {
     cwd: root, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RETENTION_ORGANIZATION_ID: "not-a-uuid" }, encoding: "utf8",
   });
   expect(invalid.status === 64 && invalid.stderr.includes("RETENTION_ORGANIZATION_ID"), "Invalid tenant ID was accepted");
   const unchanged = (await db.query("SELECT count(*)::integer AS count FROM app.appointments WHERE customer_contact = 'cliente@example.invalid'")).rows[0].count;
-  expect(unchanged === 5, "Read-only preview changed customer records");
+  expect(unchanged === 4, "Read-only preview changed customer records");
+  const removed = (await db.query("SELECT customer_name, customer_contact, customer_anonymized_at FROM app.appointments WHERE id = $1", [oldA])).rows[0];
+  expect(removed.customer_name === null && removed.customer_contact === null && removed.customer_anonymized_at,
+    "Synthetic customer removal did not preserve the paired field invariant");
+  const migrationCount = (await db.query("SELECT count(*)::integer AS count FROM public.pgmigrations")).rows[0].count;
+  const downWithRemovedCustomer = spawnSync(process.execPath,
+    [migrationCli, "down", "1", "-m", "db/migrations", "--migrations-schema", "public"],
+    { cwd: root, env: { ...process.env, DATABASE_URL: isolatedAdminUrl.toString() }, stdio: "pipe" });
+  expect(downWithRemovedCustomer.status !== 0, "Migration down restored required fields after synthetic anonymization");
+  expect((await db.query("SELECT count(*)::integer AS count FROM public.pgmigrations")).rows[0].count === migrationCount,
+    "Failed migration down changed the schema history");
   expect((await db.query("SELECT status FROM app.outbox_events WHERE appointment_id = $1", [oldA])).rows[0].status === "pending",
     "Read-only preview changed the outbox");
   console.log("Booking retention preview: isolated tenant counts, age boundaries, pending outbox and read-only behavior passed");

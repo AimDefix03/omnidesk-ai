@@ -67,6 +67,10 @@ async function processEvent(event) {
     await finish(event, "skipped", null, "superseded");
     return;
   }
+  if (appointment.customer_contact === null) {
+    await finish(event, "skipped", null, "contact_removed");
+    return;
+  }
   const contact = appointment.customer_contact.trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)) {
     await finish(event, "skipped", null, "contact_not_email");

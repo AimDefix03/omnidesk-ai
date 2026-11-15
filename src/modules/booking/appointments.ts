@@ -9,7 +9,7 @@ import { isQuarterHour, parseInstant, withinWeeklyHours } from "./time";
 
 type AppointmentRow = {
   id: string; service_id: string; staff_id: string; starts_at: Date; ends_at: Date;
-  customer_name: string; customer_contact: string; status: "confirmed" | "cancelled"; version: number;
+  customer_name: string | null; customer_contact: string | null; status: "confirmed" | "cancelled"; version: number;
 };
 
 function mapAppointment(row: AppointmentRow) {
