@@ -23,6 +23,8 @@
     "booking:prune-users": "node --env-file-if-exists=.env scripts/prune-booking-user-limits.mjs",
     "app:prune-users": "node --env-file-if-exists=.env scripts/prune-app-user-limits.mjs",
     "auth:prune-ip": "node --env-file-if-exists=.env scripts/prune-auth-ip-limits.mjs",
+    "retention:preview-booking": "node --env-file-if-exists=.env scripts/retention-booking-preview.mjs",
+    "test:retention-booking-preview": "node --env-file-if-exists=.env scripts/test-retention-booking-preview.mjs",
     "proxy:origin": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/local-origin.mjs",
     "proxy:local": "node --env-file-if-exists=.env scripts/local-proxy.mjs",
     "test:proxy": "node --env-file-if-exists=.env scripts/test-local-proxy.mjs",

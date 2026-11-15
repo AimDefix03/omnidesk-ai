@@ -63,6 +63,8 @@ jobs:
         run: npm run test:ai
       - name: Booking catalog integration tests
         run: npm run test:booking
+      - name: Booking retention preview (isolated database)
+        run: npm run test:retention-booking-preview
       - name: Local proxy and pruning integration tests
         run: npm run test:proxy
       - name: Caddy proxy configuration test

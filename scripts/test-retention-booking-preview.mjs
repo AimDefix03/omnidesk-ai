@@ -1,0 +1,117 @@
+import { spawnSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+
+const adminUrl = process.env.MIGRATION_DATABASE_URL;
+const runtimeUrl = process.env.DATABASE_URL;
+if (!adminUrl || !runtimeUrl) throw new Error("Database URLs are required");
+
+const name = `omnidesk_retention_preview_${randomBytes(6).toString("hex")}`;
+const isolatedAdminUrl = new URL(adminUrl);
+const isolatedRuntimeUrl = new URL(runtimeUrl);
+isolatedAdminUrl.pathname = `/${name}`;
+isolatedRuntimeUrl.pathname = `/${name}`;
+const root = fileURLToPath(new URL("..", import.meta.url));
+const migrationCli = fileURLToPath(new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url));
+const previewCli = fileURLToPath(new URL("retention-booking-preview.mjs", import.meta.url));
+const admin = new pg.Client({ connectionString: adminUrl });
+const db = new pg.Client({ connectionString: isolatedAdminUrl.toString() });
+let adminConnected = false;
+let dbConnected = false;
+
+function expect(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function preview(organizationId) {
+  const run = spawnSync(process.execPath, [previewCli], {
+    cwd: root,
+    env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RETENTION_ORGANIZATION_ID: organizationId },
+    encoding: "utf8",
+  });
+  expect(!run.error && run.status === 0, `Booking retention preview failed: ${run.stderr}`);
+  return JSON.parse(run.stdout);
+}
+
+async function catalog(organizationId, userId) {
+  const service = (await db.query(
+    "INSERT INTO app.services (organization_id, name, duration_minutes, price_cents, created_by_user_id) VALUES ($1, 'Taglio', 30, 2000, $2) RETURNING id",
+    [organizationId, userId],
+  )).rows[0].id;
+  const staff = (await db.query(
+    "INSERT INTO app.staff (organization_id, display_name, created_by_user_id) VALUES ($1, 'Operatore', $2) RETURNING id",
+    [organizationId, userId],
+  )).rows[0].id;
+  await db.query("INSERT INTO app.staff_services (organization_id, staff_id, service_id) VALUES ($1, $2, $3)", [organizationId, staff, service]);
+  return { service, staff };
+}
+
+async function appointment(organizationId, userId, service, staff, status, ageDays, cancelledAgeDays = null) {
+  return (await db.query(
+    `INSERT INTO app.appointments
+       (organization_id, service_id, staff_id, starts_at, ends_at, customer_name, customer_contact,
+        status, created_by_user_id, cancelled_at)
+     VALUES ($1, $2, $3, CURRENT_TIMESTAMP - ($6::integer * INTERVAL '1 day') - INTERVAL '1 hour',
+       CURRENT_TIMESTAMP - ($6::integer * INTERVAL '1 day'), $7, 'cliente@example.invalid', $4, $5,
+       CASE WHEN $8::integer IS NULL THEN NULL ELSE CURRENT_TIMESTAMP - ($8 * INTERVAL '1 day') END)
+     RETURNING id`,
+    [organizationId, service, staff, status, userId, ageDays, `Cliente ${randomBytes(3).toString("hex")}`, cancelledAgeDays],
+  )).rows[0].id;
+}
+
+try {
+  await admin.connect();
+  adminConnected = true;
+  await admin.query(`CREATE DATABASE "${name}"`);
+  await db.connect();
+  dbConnected = true;
+  const migrated = spawnSync(process.execPath,
+    [migrationCli, "up", "-m", "db/migrations", "--migrations-schema", "public"],
+    { cwd: root, env: { ...process.env, DATABASE_URL: isolatedAdminUrl.toString() }, stdio: "ignore" });
+  expect(!migrated.error && migrated.status === 0, "Isolated migrations failed");
+
+  const userId = (await db.query(
+    `INSERT INTO public."user" (name, email, "emailVerified")
+     VALUES ('Owner', $1, true) RETURNING id`,
+    [`owner-${randomBytes(4).toString("hex")}@example.invalid`],
+  )).rows[0].id;
+  const orgA = (await db.query("INSERT INTO app.organizations (name, time_zone) VALUES ('A', 'Europe/Rome') RETURNING id")).rows[0].id;
+  const orgB = (await db.query("INSERT INTO app.organizations (name, time_zone) VALUES ('B', 'Europe/Rome') RETURNING id")).rows[0].id;
+  await db.query("INSERT INTO app.memberships (organization_id, user_id, role) VALUES ($1, $3, 'owner'), ($2, $3, 'owner')", [orgA, orgB, userId]);
+  const a = await catalog(orgA, userId);
+  const b = await catalog(orgB, userId);
+  const oldA = await appointment(orgA, userId, a.service, a.staff, "confirmed", 100);
+  await appointment(orgA, userId, a.service, a.staff, "confirmed", 89);
+  await appointment(orgA, userId, a.service, a.staff, "cancelled", 110, 100);
+  await appointment(orgA, userId, a.service, a.staff, "cancelled", 110, 10);
+  await appointment(orgB, userId, b.service, b.staff, "confirmed", 100);
+  await db.query(
+    "INSERT INTO app.outbox_events (organization_id, appointment_id, event_type) VALUES ($1, $2, 'appointment.created')",
+    [orgA, oldA],
+  );
+
+  const resultA = preview(orgA);
+  expect(resultA.candidateCount === 2 && resultA.pendingNotificationCount === 1 && resultA.withoutPendingNotificationCount === 1,
+    "Preview did not separate old bookings, recent bookings and pending notifications for tenant A");
+  const resultB = preview(orgB);
+  expect(resultB.candidateCount === 1 && resultB.pendingNotificationCount === 0 && resultB.withoutPendingNotificationCount === 1,
+    "Preview leaked tenant A counts into tenant B");
+  const absent = preview(randomUUID());
+  expect(absent.candidateCount === 0 && absent.pendingNotificationCount === 0, "Unknown tenant preview exposed data");
+  const invalid = spawnSync(process.execPath, [previewCli], {
+    cwd: root, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RETENTION_ORGANIZATION_ID: "not-a-uuid" }, encoding: "utf8",
+  });
+  expect(invalid.status === 64 && invalid.stderr.includes("RETENTION_ORGANIZATION_ID"), "Invalid tenant ID was accepted");
+  const unchanged = (await db.query("SELECT count(*)::integer AS count FROM app.appointments WHERE customer_contact = 'cliente@example.invalid'")).rows[0].count;
+  expect(unchanged === 5, "Read-only preview changed customer records");
+  expect((await db.query("SELECT status FROM app.outbox_events WHERE appointment_id = $1", [oldA])).rows[0].status === "pending",
+    "Read-only preview changed the outbox");
+  console.log("Booking retention preview: isolated tenant counts, age boundaries, pending outbox and read-only behavior passed");
+} finally {
+  if (dbConnected) await db.end().catch(() => undefined);
+  if (adminConnected) {
+    await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`).catch(() => undefined);
+    await admin.end().catch(() => undefined);
+  }
+}
