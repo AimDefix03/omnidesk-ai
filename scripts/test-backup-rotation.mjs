@@ -6,9 +6,10 @@ import { join, resolve } from "node:path";
 
 const script = resolve("ops/rotate-backups.mjs");
 const root = await realpath(await mkdtemp(join(tmpdir(), "omnidesk-rotation-")));
+const now = Date.now();
 
 function name(daysAgo, suffix) {
-  const date = new Date(Date.now() - daysAgo * 86400000);
+  const date = new Date(now - daysAgo * 86400000);
   const stamp = date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
   return `backup-${stamp}-${suffix}.dump`;
 }
