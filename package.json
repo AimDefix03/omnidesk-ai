@@ -34,6 +34,8 @@
     "test:caddy-unix-next": "node --env-file-if-exists=.env scripts/test-caddy-unix-next.mjs",
     "test:prune-scheduler": "node --env-file-if-exists=.env scripts/test-prune-scheduler.mjs",
     "test:scheduled-backup": "node --env-file-if-exists=.env scripts/test-scheduled-backup.mjs",
+    "backup:rotate": "node ops/rotate-backups.mjs",
+    "test:backup-rotation": "node scripts/test-backup-rotation.mjs",
     "test:restore": "node --env-file-if-exists=.env scripts/test-backup-restore.mjs",
     "notifications:once": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/notification-worker.mjs",
     "notifications:worker": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/notification-worker.mjs --loop"
