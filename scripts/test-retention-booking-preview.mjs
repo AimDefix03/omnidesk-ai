@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
@@ -15,6 +16,8 @@ isolatedRuntimeUrl.pathname = `/${name}`;
 const root = fileURLToPath(new URL("..", import.meta.url));
 const migrationCli = fileURLToPath(new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url));
 const previewCli = fileURLToPath(new URL("retention-booking-preview.mjs", import.meta.url));
+const rollbackCount = (await readdir(new URL("../db/migrations/", import.meta.url)))
+  .filter((name) => name.endsWith(".mjs") && name >= "20261115000000_booking_anonymization_fields.mjs").length;
 const admin = new pg.Client({ connectionString: adminUrl });
 const db = new pg.Client({ connectionString: isolatedAdminUrl.toString() });
 let adminConnected = false;
@@ -158,7 +161,7 @@ try {
     "Synthetic customer removal did not preserve the paired field invariant");
   const migrationCount = (await db.query("SELECT count(*)::integer AS count FROM public.pgmigrations")).rows[0].count;
   const downWithRemovedCustomer = spawnSync(process.execPath,
-    [migrationCli, "down", "1", "-m", "db/migrations", "--migrations-schema", "public"],
+    [migrationCli, "down", String(rollbackCount), "-m", "db/migrations", "--migrations-schema", "public"],
     { cwd: root, env: { ...process.env, DATABASE_URL: isolatedAdminUrl.toString() }, stdio: "pipe" });
   expect(downWithRemovedCustomer.status !== 0, "Migration down restored required fields after synthetic anonymization");
   expect((await db.query("SELECT count(*)::integer AS count FROM public.pgmigrations")).rows[0].count === migrationCount,
