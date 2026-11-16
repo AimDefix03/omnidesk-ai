@@ -70,7 +70,7 @@ try {
     ["app.app_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
     ["app.appointments", "SELECT,INSERT,UPDATE"],
     ["app.auth_ip_limits", "SELECT,INSERT,UPDATE,DELETE"],
-    ["app.booking_monthly_history", ""],
+    ["app.booking_monthly_history", "SELECT"],
     ["app.booking_monthly_pending", ""],
     ["app.booking_idempotency", "SELECT,INSERT,UPDATE"],
     ["app.booking_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
@@ -119,8 +119,10 @@ try {
     "DELETE FROM app.outbox_events WHERE false", "UPDATE app.services SET active = active WHERE false",
     "UPDATE app.organizations SET name = name WHERE false", "DELETE FROM app.organizations WHERE false",
     "DELETE FROM app.memberships WHERE false", "DELETE FROM app.knowledge_documents WHERE false",
-    "DELETE FROM app.public_booking_links WHERE false", "SELECT * FROM app.booking_monthly_history",
-    "SELECT * FROM app.booking_monthly_pending", "INSERT INTO app.booking_monthly_history (organization_id, month, status, booking_count) VALUES (gen_random_uuid(), DATE '2026-01-01', 'confirmed', 5)"]) {
+    "DELETE FROM app.public_booking_links WHERE false", "SELECT * FROM app.booking_monthly_pending",
+    "INSERT INTO app.booking_monthly_history (organization_id, month, status, booking_count) VALUES (gen_random_uuid(), DATE '2026-01-01', 'confirmed', 5)",
+    "UPDATE app.booking_monthly_history SET booking_count = booking_count WHERE false",
+    "DELETE FROM app.booking_monthly_history WHERE false"]) {
     try {
       await runtimeDb.query(sql);
       throw new Error(`runtime role unexpectedly executed: ${sql}`);

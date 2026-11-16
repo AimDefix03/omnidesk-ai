@@ -83,6 +83,37 @@ try {
   assert((await api("/api/v1/booking/staff", { method: "POST", cookie: bob.cookie, org: orgA, body: { displayName: "Wrong" } })).status === 404, "Cross-tenant staff create allowed");
   const memberResponse = await api("/api/v1/organizations/current/memberships", { method: "POST", cookie: alice.cookie, org: orgA, body: { userId: carol.id, role: "member" } });
   assert(memberResponse.status === 201, "Member setup failed");
+  const historyPath = "/api/v1/booking/history";
+  const nowForHistory = new Date();
+  const monthForHistory = (offset) => new Date(Date.UTC(nowForHistory.getUTCFullYear(), nowForHistory.getUTCMonth() + offset, 1)).toISOString().slice(0, 10);
+  const eligibleMonth = monthForHistory(-6);
+  await testDb.query(`INSERT INTO app.booking_monthly_history (organization_id, month, status, booking_count)
+    VALUES ($1, $3::date, 'confirmed', 7), ($2, $3::date, 'cancelled', 9),
+           ($1, $4::date, 'confirmed', 5), ($1, $5::date, 'confirmed', 5)`,
+  [orgA, orgB, eligibleMonth, monthForHistory(-1), monthForHistory(-16)]);
+  await testDb.query(`INSERT INTO app.booking_monthly_pending (organization_id, month, status, booking_count)
+    VALUES ($1, $2::date, 'cancelled', 3)`, [orgA, eligibleMonth]);
+  assert((await api(historyPath, { org: orgA })).status === 401, "Anonymous monthly history read allowed");
+  assert((await api(historyPath, { cookie: bob.cookie, org: orgA })).status === 404, "Cross-tenant monthly history read allowed");
+  assert((await api(historyPath, { cookie: carol.cookie, org: orgA })).status === 403, "Member monthly history read allowed");
+  assert((await api(historyPath, { cookie: alice.cookie, org: randomUUID() })).status === 404, "Unknown tenant monthly history read allowed");
+  assert((await api(historyPath, { cookie: alice.cookie, org: "invalid" })).status === 400, "Invalid monthly history selector accepted");
+  const aliceHistory = await api(historyPath, { cookie: alice.cookie, org: orgA });
+  assert(aliceHistory.status === 200 && aliceHistory.headers.get("cache-control") === "no-store", "Owner monthly history read failed or was cacheable");
+  const aliceHistoryBody = await aliceHistory.json();
+  assert(JSON.stringify(aliceHistoryBody.history) === JSON.stringify([{ month: eligibleMonth.slice(0, 7), status: "confirmed", count: 7 }]),
+    "Monthly history exposed recent, expired, staging or other-tenant counts");
+  assert(!JSON.stringify(aliceHistoryBody).includes(orgA) && !JSON.stringify(aliceHistoryBody).includes(orgB),
+    "Monthly history response exposed tenant identifiers");
+  const bobHistory = await api(historyPath, { cookie: bob.cookie, org: orgB });
+  assert(bobHistory.status === 200 && JSON.stringify((await bobHistory.json()).history) ===
+    JSON.stringify([{ month: eligibleMonth.slice(0, 7), status: "cancelled", count: 9 }]),
+  "Monthly history did not isolate tenant B");
+  await testDb.query("UPDATE app.memberships SET role = 'admin' WHERE organization_id = $1 AND user_id = $2", [orgA, carol.id]);
+  const adminHistory = await api(historyPath, { cookie: carol.cookie, org: orgA });
+  assert(adminHistory.status === 200 && JSON.stringify((await adminHistory.json()).history) === JSON.stringify(aliceHistoryBody.history),
+    "Admin monthly history read failed");
+  await testDb.query("UPDATE app.memberships SET role = 'member' WHERE organization_id = $1 AND user_id = $2", [orgA, carol.id]);
   assert((await api("/api/v1/booking/services", { method: "POST", cookie: carol.cookie, org: orgA, body: { name: "Wrong", durationMinutes: 30, priceCents: 1000 } })).status === 403, "Member created service");
   assert((await api("/api/v1/booking/staff", { method: "POST", cookie: carol.cookie, org: orgA, body: { displayName: "Wrong" } })).status === 403, "Member created staff");
   const serviceResponse = await api("/api/v1/booking/services", { method: "POST", cookie: alice.cookie, org: orgA, body: { name: "Taglio", durationMinutes: 30, priceCents: 2500 } });
