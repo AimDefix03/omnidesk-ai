@@ -67,6 +67,8 @@ jobs:
         run: npm run test:retention-booking-preview
       - name: Monthly booking history preview (isolated database)
         run: npm run test:retention-monthly-preview
+      - name: Booking retention rehearsal (isolated database)
+        run: npm run test:booking-retention
       - name: Local proxy and pruning integration tests
         run: npm run test:proxy
       - name: Caddy proxy configuration test
