@@ -70,6 +70,8 @@ try {
     ["app.app_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
     ["app.appointments", "SELECT,INSERT,UPDATE"],
     ["app.auth_ip_limits", "SELECT,INSERT,UPDATE,DELETE"],
+    ["app.booking_monthly_history", ""],
+    ["app.booking_monthly_pending", ""],
     ["app.booking_idempotency", "SELECT,INSERT,UPDATE"],
     ["app.booking_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
     ["app.knowledge_documents", "SELECT,INSERT,UPDATE"],
@@ -117,12 +119,44 @@ try {
     "DELETE FROM app.outbox_events WHERE false", "UPDATE app.services SET active = active WHERE false",
     "UPDATE app.organizations SET name = name WHERE false", "DELETE FROM app.organizations WHERE false",
     "DELETE FROM app.memberships WHERE false", "DELETE FROM app.knowledge_documents WHERE false",
-    "DELETE FROM app.public_booking_links WHERE false"]) {
+    "DELETE FROM app.public_booking_links WHERE false", "SELECT * FROM app.booking_monthly_history",
+    "SELECT * FROM app.booking_monthly_pending", "INSERT INTO app.booking_monthly_history (organization_id, month, status, booking_count) VALUES (gen_random_uuid(), DATE '2026-01-01', 'confirmed', 5)"]) {
     try {
       await runtimeDb.query(sql);
       throw new Error(`runtime role unexpectedly executed: ${sql}`);
     } catch (error) {
       if (error.code !== "42501") throw error;
+    }
+  }
+
+  const secondOrg = (await testDb.query(
+    "INSERT INTO app.organizations (name, time_zone) VALUES ('Second grant test', 'America/Los_Angeles') RETURNING id",
+  )).rows[0].id;
+  const firstOrg = inserted.rows[0].id;
+  await testDb.query(
+    "INSERT INTO app.booking_monthly_pending (organization_id, month, status, booking_count) VALUES ($1, DATE '2026-01-01', 'confirmed', 4)",
+    [firstOrg],
+  );
+  await testDb.query(
+    "INSERT INTO app.booking_monthly_history (organization_id, month, status, booking_count) VALUES ($1, DATE '2026-01-01', 'confirmed', 5), ($2, DATE '2026-01-01', 'confirmed', 5)",
+    [firstOrg, secondOrg],
+  );
+  const separateTenants = (await testDb.query(
+    "SELECT count(*)::integer AS count FROM app.booking_monthly_history WHERE month = DATE '2026-01-01' AND status = 'confirmed'",
+  )).rows[0].count;
+  if (separateTenants !== 2) throw new Error("Monthly history merged tenant keys");
+  for (const [sql, expectedCode] of [
+    ["INSERT INTO app.booking_monthly_history VALUES ($1, DATE '2026-02-01', 'confirmed', 4)", "23514"],
+    ["INSERT INTO app.booking_monthly_pending VALUES ($1, DATE '2026-02-01', 'confirmed', 0)", "23514"],
+    ["INSERT INTO app.booking_monthly_history VALUES ($1, DATE '2026-02-02', 'confirmed', 5)", "23514"],
+    ["INSERT INTO app.booking_monthly_history VALUES ($1, DATE '2026-02-01', 'unknown', 5)", "23514"],
+    ["INSERT INTO app.booking_monthly_history VALUES ($1, DATE '2026-01-01', 'confirmed', 5)", "23505"],
+  ]) {
+    try {
+      await testDb.query(sql, [firstOrg]);
+      throw new Error(`Monthly history constraint did not reject: ${sql}`);
+    } catch (error) {
+      if (error.code !== expectedCode) throw error;
     }
   }
   await runtimeDb.end();
