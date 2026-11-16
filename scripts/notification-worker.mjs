@@ -22,6 +22,11 @@ process.on("SIGINT", () => { stopping = true; });
 
 async function claim() {
   await pool.query(`UPDATE app.outbox_events SET status = 'failed', locked_at = NULL,
+      last_error_code = 'delivery_window_expired', processed_at = CURRENT_TIMESTAMP
+      WHERE created_at <= CURRENT_TIMESTAMP - INTERVAL '23 hours'
+        AND (status = 'pending' OR (status = 'processing'
+          AND locked_at < CURRENT_TIMESTAMP - INTERVAL '5 minutes'))`);
+  await pool.query(`UPDATE app.outbox_events SET status = 'failed', locked_at = NULL,
       last_error_code = 'attempts_exhausted', processed_at = CURRENT_TIMESTAMP
       WHERE status = 'processing' AND locked_at < CURRENT_TIMESTAMP - INTERVAL '5 minutes' AND attempt_count >= 5`);
   const result = await pool.query(`

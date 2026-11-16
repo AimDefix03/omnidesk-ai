@@ -545,6 +545,50 @@ try {
     "Old retry created a new appointment with a different ID");
   assert((await testDb.query("SELECT count(*)::integer AS count FROM app.appointments WHERE organization_id = $1 AND id = $2", [orgB, otherTenantAppointment])).rows[0].count === 1,
     "Synthetic removal changed the other tenant's booking");
+
+  const expiryAppointment = removedContactAppointment;
+  const expiredEvents = [];
+  for (const [status, lockAge] of [["pending", null], ["processing", 6], ["processing", 0]]) {
+    const event = (await testDb.query(`INSERT INTO app.outbox_events
+      (organization_id, appointment_id, event_type, status, created_at, next_attempt_at, locked_at, attempt_count)
+      VALUES ($1, $2, 'appointment.created', $3, CURRENT_TIMESTAMP - INTERVAL '24 hours',
+        CURRENT_TIMESTAMP + INTERVAL '1 day',
+        CASE WHEN $4::integer IS NULL THEN NULL ELSE CURRENT_TIMESTAMP - ($4 * INTERVAL '1 minute') END, 1)
+      RETURNING id`, [orgA, expiryAppointment, status, lockAge])).rows[0].id;
+    expiredEvents.push(event);
+  }
+  const recentOtherEvent = (await testDb.query(`INSERT INTO app.outbox_events
+    (organization_id, appointment_id, event_type, next_attempt_at)
+    VALUES ($1, $2, 'appointment.created', CURRENT_TIMESTAMP + INTERVAL '1 day') RETURNING id`,
+  [orgB, otherTenantAppointment])).rows[0].id;
+  let expiryDeliveries = 0;
+  mockEmailServer = createHttpServer((request, response) => {
+    expiryDeliveries += 1;
+    request.resume();
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ id: "unexpected-expiry-delivery" }));
+  });
+  const expiryPort = await freePort();
+  await new Promise((resolve) => mockEmailServer.listen(expiryPort, "127.0.0.1", resolve));
+  await runWorker(expiryPort);
+  const expiredState = (await testDb.query(`SELECT id, status, last_error_code, locked_at, processed_at, attempt_count
+    FROM app.outbox_events WHERE organization_id = $1 AND id = ANY($2::uuid[])`, [orgA, expiredEvents])).rows;
+  for (const id of expiredEvents.slice(0, 2)) {
+    const row = expiredState.find((item) => item.id === id);
+    assert(row.status === "failed" && row.last_error_code === "delivery_window_expired" && row.locked_at === null && row.processed_at && row.attempt_count === 1,
+      "Expired pending or abandoned event did not settle without another attempt");
+  }
+  assert(expiredState.find((row) => row.id === expiredEvents[2]).status === "processing",
+    "Expiry overwrote an active worker lease");
+  await testDb.query("UPDATE app.outbox_events SET locked_at = CURRENT_TIMESTAMP - INTERVAL '6 minutes' WHERE organization_id = $1 AND id = $2", [orgA, expiredEvents[2]]);
+  await runWorker(expiryPort);
+  const recoveredExpiry = (await testDb.query("SELECT status, last_error_code FROM app.outbox_events WHERE organization_id = $1 AND id = $2", [orgA, expiredEvents[2]])).rows[0];
+  assert(recoveredExpiry.status === "failed" && recoveredExpiry.last_error_code === "delivery_window_expired" && expiryDeliveries === 0,
+    "Expired lease recovery sent email or failed to settle");
+  assert((await testDb.query("SELECT status FROM app.outbox_events WHERE organization_id = $1 AND id = $2", [orgB, recentOtherEvent])).rows[0].status === "pending",
+    "Expiry changed a recent scheduled event of the other tenant");
+  await new Promise((resolve) => mockEmailServer.close(resolve));
+  mockEmailServer = null;
   console.log("Booking integration: catalog, slots, appointment lifecycle, public link, rate limits, email worker and tenant/role denial passed");
 } finally {
   if (mockEmailServer) await new Promise((resolve) => mockEmailServer.close(resolve));
