@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { rehearseBookingRetention } from "./lib/booking-retention.mjs";
+import { previewMaintenance } from "./lib/maintenance-preview.mjs";
 
 const adminUrl = process.env.MIGRATION_DATABASE_URL;
 const runtimeUrl = process.env.DATABASE_URL;
@@ -11,6 +13,8 @@ if (!adminUrl || !runtimeUrl) throw new Error("Database URLs are required");
 
 const databaseName = `omnidesk_retention_test_${randomBytes(6).toString("hex")}`;
 const restoredName = `omnidesk_retention_test_${randomBytes(6).toString("hex")}`;
+const previewRole = `omnidesk_preview_test_${randomBytes(6).toString("hex")}`;
+let previewRoleCreated = false;
 const isolatedAdminUrl = new URL(adminUrl);
 const isolatedRuntimeUrl = new URL(runtimeUrl);
 isolatedAdminUrl.pathname = `/${databaseName}`;
@@ -122,6 +126,39 @@ try {
   }
   const original = await snapshot();
   const archive = postgresTool("pg_dump", databaseName);
+  const roleSql = await readFile(new URL("../ops/retention-preview-role.sql", import.meta.url), "utf8");
+  await db.query(roleSql.replaceAll("omnidesk_retention_preview", previewRole));
+  previewRoleCreated = true;
+  await assert.rejects(previewMaintenance(db, orgA), /restricted retention credentials/);
+  await db.query(`SET ROLE "${previewRole}"`);
+  try {
+    const a = await previewMaintenance(db, orgA);
+    const b = await previewMaintenance(db, orgB);
+    assert.equal(a.candidateCount, 15);
+    assert.equal(a.blockedCount, 2);
+    assert.equal(b.candidateCount, 5);
+    assert.equal(b.blockedCount, 0);
+    assert(!JSON.stringify(a).includes(orgA), "Maintenance preview exposed tenant identifier");
+    await assert.rejects(previewMaintenance(db, randomUUID()), /not found/);
+    for (const sql of [
+      "SELECT customer_name FROM app.appointments", "SELECT customer_contact FROM app.appointments",
+      "SELECT token_hash FROM app.public_booking_links", "SELECT * FROM app.booking_monthly_pending",
+      "DELETE FROM app.appointments WHERE false", "UPDATE app.outbox_events SET status = status WHERE false",
+      "SELECT email FROM public.user",
+    ]) await assert.rejects(db.query(sql), { code: "42501" });
+  } finally { await db.query("RESET ROLE"); }
+  const commandPreview = spawnSync(process.execPath, [fileURLToPath(new URL("maintenance-preview.mjs", import.meta.url))], {
+    env: { ...process.env, RETENTION_DATABASE_URL: isolatedAdminUrl.toString(), RETENTION_ORGANIZATION_ID: orgA,
+      PGOPTIONS: `-c role=${previewRole}` }, encoding: "utf8",
+  });
+  assert.equal(commandPreview.status, 0, commandPreview.stderr);
+  assert.equal(JSON.parse(commandPreview.stdout).candidateCount, 15);
+  assert.deepEqual(await snapshot(), original, "Maintenance preview changed data");
+  const invalidExecute = spawnSync(process.execPath, [fileURLToPath(new URL("maintenance-preview.mjs", import.meta.url)), "--execute"], {
+    env: { ...process.env, RETENTION_DATABASE_URL: "secret-preview-sentinel", RETENTION_ORGANIZATION_ID: orgA }, encoding: "utf8",
+  });
+  assert.equal(invalidExecute.status, 78);
+  assert(!`${invalidExecute.stdout}${invalidExecute.stderr}`.includes("secret-preview-sentinel"));
   await assert.rejects(rehearseBookingRetention(admin, orgA), /isolated test database/);
   await assert.rejects(rehearseBookingRetention(db, "invalid"), /Invalid retention organization/);
   await assert.rejects(rehearseBookingRetention(db, randomUUID()), /not found/);
@@ -184,6 +221,7 @@ try {
   if (adminConnected) {
     await admin.query(`DROP DATABASE IF EXISTS "${restoredName}" WITH (FORCE)`);
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`).catch(() => undefined);
+    if (previewRoleCreated) await admin.query(`DROP ROLE "${previewRole}"`);
     await admin.end().catch(() => undefined);
   }
 }
