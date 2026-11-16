@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
@@ -482,6 +482,69 @@ try {
   });
   assert(!userPruned.error && userPruned.status === 0, "User counter pruning failed");
   assert((await testDb.query("SELECT count(*)::integer AS count FROM app.booking_user_limits WHERE user_id = $1", [alice.id])).rows[0].count === 0, "Expired user counter retained after pruning");
+
+  const pastStart = new Date(Math.floor((Date.now() - 100 * 86_400_000) / 900_000) * 900_000);
+  const expiredFixtures = [];
+  for (const status of ["confirmed", "cancelled"]) {
+    const customerName = `Storico ${status}`;
+    const customerContact = `${status}@example.invalid`;
+    const key = randomUUID();
+    const appointmentId = (await testDb.query(`INSERT INTO app.appointments
+      (organization_id, service_id, staff_id, starts_at, ends_at, customer_name, customer_contact,
+       status, created_by_user_id, cancelled_at)
+      VALUES ($1, $2, $3, $4, $4::timestamptz + INTERVAL '30 minutes', $5, $6, $7, $8,
+        CASE WHEN $7::text = 'cancelled' THEN $4::timestamptz - INTERVAL '1 day' ELSE NULL END)
+      RETURNING id`, [orgA, service.id, bookingStaff.id, pastStart, customerName, customerContact, status, alice.id])).rows[0].id;
+    const fingerprint = createHash("sha256").update(JSON.stringify([
+      service.id, bookingStaff.id, pastStart.toISOString(), customerName, customerContact,
+    ])).digest("hex");
+    await testDb.query(`INSERT INTO app.booking_idempotency
+      (organization_id, actor_user_id, idempotency_key, payload_hash, appointment_id)
+      VALUES ($1, $2, $3, $4, $5)`, [orgA, alice.id, key, fingerprint, appointmentId]);
+    await testDb.query(`INSERT INTO app.outbox_events
+      (organization_id, appointment_id, event_type, status, processed_at)
+      VALUES ($1, $2, 'appointment.created', 'succeeded', CURRENT_TIMESTAMP)`, [orgA, appointmentId]);
+    const body = { serviceId: service.id, staffId: bookingStaff.id, startsAt: pastStart.toISOString(),
+      customer: { name: customerName, contact: customerContact }, confirmed: true };
+    const beforeRemoval = await api(appointmentPath, { method: "POST", cookie: alice.cookie, org: orgA, body, idempotencyKey: key });
+    const beforeBody = await beforeRemoval.json();
+    assert(beforeRemoval.status === 200 && beforeBody.replayed === true && beforeBody.appointment.id === appointmentId,
+      `Old ${status} idempotency replay was not returned before synthetic removal`);
+    expiredFixtures.push({ appointmentId, key, body, status });
+  }
+  const otherTenantStaff = (await testDb.query(`INSERT INTO app.staff
+    (organization_id, display_name, created_by_user_id) VALUES ($1, 'Other tenant', $2) RETURNING id`,
+  [orgB, bob.id])).rows[0].id;
+  await testDb.query("INSERT INTO app.staff_services (organization_id, staff_id, service_id) VALUES ($1, $2, $3)",
+    [orgB, otherTenantStaff, otherService.id]);
+  const otherTenantAppointment = (await testDb.query(`INSERT INTO app.appointments
+    (organization_id, service_id, staff_id, starts_at, ends_at, customer_name, customer_contact, created_by_user_id)
+    VALUES ($1, $2, $3, $4, $4::timestamptz + INTERVAL '20 minutes', 'Altro tenant', 'other@example.invalid', $5)
+    RETURNING id`, [orgB, otherService.id, otherTenantStaff, pastStart, bob.id])).rows[0].id;
+  await testDb.query("BEGIN");
+  try {
+    const ids = expiredFixtures.map((item) => item.appointmentId);
+    await testDb.query("DELETE FROM app.outbox_events WHERE organization_id = $1 AND appointment_id = ANY($2::uuid[])", [orgA, ids]);
+    await testDb.query("DELETE FROM app.booking_idempotency WHERE organization_id = $1 AND appointment_id = ANY($2::uuid[])", [orgA, ids]);
+    await testDb.query("DELETE FROM app.appointments WHERE organization_id = $1 AND id = ANY($2::uuid[])", [orgA, ids]);
+    await testDb.query("COMMIT");
+  } catch (error) {
+    await testDb.query("ROLLBACK");
+    throw error;
+  }
+  for (const { appointmentId, key, body, status } of expiredFixtures) {
+    const afterRemoval = await api(appointmentPath, { method: "POST", cookie: alice.cookie, org: orgA, body, idempotencyKey: key });
+    assert(afterRemoval.status === 422 && (await afterRemoval.json()).code === "invalid_booking",
+      `Old ${status} retry recreated a booking after synthetic removal`);
+    assert((await testDb.query("SELECT count(*)::integer AS count FROM app.appointments WHERE organization_id = $1 AND id = $2", [orgA, appointmentId])).rows[0].count === 0,
+      "Synthetic removal left an old booking");
+    assert((await testDb.query("SELECT count(*)::integer AS count FROM app.booking_idempotency WHERE organization_id = $1 AND idempotency_key = $2", [orgA, key])).rows[0].count === 0,
+      "Rejected old retry retained an idempotency reservation");
+  }
+  assert((await testDb.query("SELECT count(*)::integer AS count FROM app.appointments WHERE organization_id = $1 AND starts_at = $2 AND customer_name LIKE 'Storico %'", [orgA, pastStart])).rows[0].count === 0,
+    "Old retry created a new appointment with a different ID");
+  assert((await testDb.query("SELECT count(*)::integer AS count FROM app.appointments WHERE organization_id = $1 AND id = $2", [orgB, otherTenantAppointment])).rows[0].count === 1,
+    "Synthetic removal changed the other tenant's booking");
   console.log("Booking integration: catalog, slots, appointment lifecycle, public link, rate limits, email worker and tenant/role denial passed");
 } finally {
   if (mockEmailServer) await new Promise((resolve) => mockEmailServer.close(resolve));
