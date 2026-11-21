@@ -4,7 +4,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
-import { rehearseBookingRetention } from "./lib/booking-retention.mjs";
 import { previewMaintenance } from "./lib/maintenance-preview.mjs";
 
 const adminUrl = process.env.MIGRATION_DATABASE_URL;
@@ -15,6 +14,12 @@ const databaseName = `omnidesk_retention_test_${randomBytes(6).toString("hex")}`
 const restoredName = `omnidesk_retention_test_${randomBytes(6).toString("hex")}`;
 const previewRole = `omnidesk_preview_test_${randomBytes(6).toString("hex")}`;
 let previewRoleCreated = false;
+const roleSuffix = randomBytes(6).toString("hex");
+const maintenanceOwner = `omnidesk_owner_test_${roleSuffix}`;
+const maintenanceGroup = `omnidesk_execute_test_${roleSuffix}`;
+const maintenanceLogin = `omnidesk_login_test_${roleSuffix}`;
+const maintenancePassword = randomBytes(24).toString("hex");
+const maintenanceRoles = [];
 const isolatedAdminUrl = new URL(adminUrl);
 const isolatedRuntimeUrl = new URL(runtimeUrl);
 isolatedAdminUrl.pathname = `/${databaseName}`;
@@ -25,6 +30,33 @@ const admin = new pg.Client({ connectionString: adminUrl });
 const db = new pg.Client({ connectionString: isolatedAdminUrl.toString() });
 let adminConnected = false;
 let dbConnected = false;
+let operator;
+
+function maintenanceUrl(database) {
+  const url = new URL(adminUrl);
+  url.username = maintenanceLogin;
+  url.password = maintenancePassword;
+  url.pathname = `/${database}`;
+  return url.toString();
+}
+
+async function installMaintenance(client) {
+  const sql = await readFile(new URL("../ops/install-booking-retention.sql", import.meta.url), "utf8");
+  await client.query(sql.replaceAll("omnidesk_retention_owner", maintenanceOwner)
+    .replaceAll("omnidesk_retention_execute", maintenanceGroup));
+}
+
+async function authorizeMaintenance(client, organizationId) {
+  await client.query(`INSERT INTO retention.authorized_login (role_oid, role_name, organization_id)
+    SELECT oid, rolname, $1 FROM pg_roles WHERE rolname = $2`, [organizationId, maintenanceLogin]);
+}
+
+async function applyRetention(client, organizationId, expectedCount) {
+  const { rows: [result] } = await client.query(
+    "SELECT * FROM retention.apply_booking_retention($1, $2)", [organizationId, expectedCount],
+  );
+  return { removedCount: result.removed_count, blockedCount: result.blocked_count };
+}
 
 function postgresTool(command, database, input) {
   const url = new URL(adminUrl);
@@ -159,23 +191,55 @@ try {
   });
   assert.equal(invalidExecute.status, 78);
   assert(!`${invalidExecute.stdout}${invalidExecute.stderr}`.includes("secret-preview-sentinel"));
-  await assert.rejects(rehearseBookingRetention(admin, orgA), /isolated test database/);
-  await assert.rejects(rehearseBookingRetention(db, "invalid"), /Invalid retention organization/);
-  await assert.rejects(rehearseBookingRetention(db, randomUUID()), /not found/);
+  for (const [name, options] of [
+    [maintenanceOwner, "NOLOGIN"],
+    [maintenanceGroup, "NOLOGIN"],
+    [maintenanceLogin, `LOGIN PASSWORD '${maintenancePassword}'`],
+  ]) {
+    await admin.query(`CREATE ROLE "${name}" ${options}`);
+    maintenanceRoles.push(name);
+  }
+  await admin.query(`GRANT "${maintenanceGroup}" TO "${maintenanceLogin}"`);
+  await installMaintenance(db);
+  operator = new pg.Client({ connectionString: maintenanceUrl(databaseName) });
+  await operator.connect();
+  await assert.rejects(applyRetention(operator, orgA, 13), { code: "42501" });
+  await authorizeMaintenance(db, orgA);
+  await assert.rejects(applyRetention(operator, orgB, 5), { code: "42501" });
+  await assert.rejects(applyRetention(operator, orgA, 12), { code: "22023" });
+  for (const sql of [
+    "SELECT customer_contact FROM app.appointments",
+    "DELETE FROM app.appointments WHERE false",
+    "SELECT * FROM retention.authorized_login",
+    "DELETE FROM retention.authorized_login WHERE false",
+  ]) await assert.rejects(operator.query(sql), { code: "42501" });
   const runtime = new pg.Client({ connectionString: isolatedRuntimeUrl.toString() });
   await runtime.connect();
   try {
-    await assert.rejects(rehearseBookingRetention(runtime, orgA), { code: "42501" });
+    await assert.rejects(applyRetention(runtime, orgA, 13), { code: "42501" });
   } finally { await runtime.end(); }
-  // Fail after source deletion and staging update: the transaction must restore everything.
-  const failingClient = { query: async (...args) => {
-    const result = await db.query(...args);
-    if (args[0].includes("ON CONFLICT (organization_id, month, status) DO UPDATE")) throw new Error("synthetic interruption");
-    return result;
-  } };
-  await assert.rejects(rehearseBookingRetention(failingClient, orgA), /synthetic interruption/);
+  assert.deepEqual(await snapshot(), original, "Denied calls changed data");
+
+  // Raise after source deletion, when the maintenance function inserts the first aggregate.
+  await db.query(`CREATE FUNCTION retention.test_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'synthetic interruption'; END; $$;
+    CREATE TRIGGER test_fail BEFORE INSERT ON app.booking_monthly_pending
+    FOR EACH ROW EXECUTE FUNCTION retention.test_fail()`);
+  await assert.rejects(applyRetention(operator, orgA, 13), /synthetic interruption/);
   assert.deepEqual(await snapshot(), original, "Interrupted retention did not roll back every table");
-  const first = await rehearseBookingRetention(db, orgA);
+  await db.query("DROP TRIGGER test_fail ON app.booking_monthly_pending; DROP FUNCTION retention.test_fail()");
+
+  function runApply(confirmedTenant) {
+    return spawnSync(process.execPath, [fileURLToPath(new URL("maintenance-apply.mjs", import.meta.url)),
+      "--execute", confirmedTenant, "13"], {
+      env: { ...process.env, RETENTION_EXECUTE_DATABASE_URL: maintenanceUrl(databaseName), RETENTION_ORGANIZATION_ID: orgA },
+      encoding: "utf8",
+    });
+  }
+  assert.equal(runApply(orgB).status, 78);
+  const applied = runApply(orgA);
+  assert.equal(applied.status, 0, applied.stderr);
+  const first = JSON.parse(applied.stdout);
   assert.equal(first.removedCount, 13);
   assert.equal(first.blockedCount, 2);
   assert.equal((await db.query("SELECT count(*)::int AS count FROM app.booking_monthly_history WHERE organization_id = $1", [orgA])).rows[0].count, 0,
@@ -184,11 +248,14 @@ try {
   assert.equal((await db.query("SELECT count(*)::int AS count FROM app.public_booking_links WHERE id = $1", [link])).rows[0].count, 1,
     "Shared public link was removed");
   await db.query("UPDATE app.outbox_events SET status = 'succeeded' WHERE organization_id = $1 AND id = ANY($2::uuid[])", [orgA, [pending, waiting]]);
-  const second = new pg.Client({ connectionString: isolatedAdminUrl.toString() });
+  const second = new pg.Client({ connectionString: maintenanceUrl(databaseName) });
   await second.connect();
   try {
-    const results = await Promise.all([rehearseBookingRetention(db, orgA), rehearseBookingRetention(second, orgA)]);
-    assert.equal(results.reduce((sum, item) => sum + item.removedCount, 0), 2, "Concurrent runs counted a booking twice");
+    const results = await Promise.allSettled([applyRetention(operator, orgA, 2), applyRetention(second, orgA, 2)]);
+    const succeeded = results.filter((result) => result.status === "fulfilled");
+    const rejected = results.filter((result) => result.status === "rejected");
+    assert.deepEqual(succeeded.map((result) => result.value.removedCount), [2]);
+    assert.deepEqual(rejected.map((result) => result.reason.code), ["22023"]);
   } finally { await second.end(); }
   const history = (await db.query("SELECT to_char(month, 'YYYY-MM') AS month, status, booking_count FROM app.booking_monthly_history WHERE organization_id = $1", [orgA])).rows;
   assert.deepEqual(history, [{ month: eligible.toISOString().slice(0, 7), status: "confirmed", booking_count: 6 }]);
@@ -196,7 +263,7 @@ try {
   assert.equal((await db.query("SELECT count(*)::int AS count FROM app.booking_idempotency WHERE organization_id = $1", [orgA])).rows[0].count, 0);
   assert.equal((await db.query("SELECT count(*)::int AS count FROM app.outbox_events WHERE organization_id = $1", [orgA])).rows[0].count, 0);
   const finalSnapshot = await snapshot();
-  assert.deepEqual(await rehearseBookingRetention(db, orgA), { removedCount: 0, blockedCount: 0 });
+  assert.deepEqual(await applyRetention(operator, orgA, 0), { removedCount: 0, blockedCount: 0 });
   assert.deepEqual(await snapshot(), finalSnapshot, "Repeated run changed retained data");
   for (const table of Object.keys(original)) {
     const tenantRows = (rows) => rows.filter(({ row }) => row.organization_id === orgB);
@@ -207,20 +274,26 @@ try {
   const restoredUrl = new URL(adminUrl);
   restoredUrl.pathname = `/${restoredName}`;
   const restored = new pg.Client({ connectionString: restoredUrl.toString() });
+  const restoredOperator = new pg.Client({ connectionString: maintenanceUrl(restoredName) });
   await restored.connect();
   try {
+    await installMaintenance(restored);
+    await authorizeMaintenance(restored, orgA);
+    await restoredOperator.connect();
     assert.deepEqual(await snapshot(restored), original, "Restore did not reproduce the pre-cleanup state");
-    await rehearseBookingRetention(restored, orgA);
+    await applyRetention(restoredOperator, orgA, 13);
     await restored.query("UPDATE app.outbox_events SET status = 'succeeded' WHERE organization_id = $1 AND id = ANY($2::uuid[])", [orgA, [pending, waiting]]);
-    await rehearseBookingRetention(restored, orgA);
+    await applyRetention(restoredOperator, orgA, 2);
     assert.deepEqual(await snapshot(restored), finalSnapshot, "Restored database was not reconciled before reuse");
-  } finally { await restored.end(); }
-  console.log("Retention rehearsal passed: rollback, concurrency, blocked events, monthly threshold, tenant isolation and pre-cleanup backup reconciliation");
+  } finally { await restoredOperator.end(); await restored.end(); }
+  console.log("Retention maintenance passed: tenant authorization, restricted login, reviewed counts, rollback, concurrency and backup reconciliation");
 } finally {
+  if (operator) await operator.end().catch(() => undefined);
   if (dbConnected) await db.end().catch(() => undefined);
   if (adminConnected) {
     await admin.query(`DROP DATABASE IF EXISTS "${restoredName}" WITH (FORCE)`);
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`).catch(() => undefined);
+    for (const role of maintenanceRoles.reverse()) await admin.query(`DROP ROLE "${role}"`);
     if (previewRoleCreated) await admin.query(`DROP ROLE "${previewRole}"`);
     await admin.end().catch(() => undefined);
   }

@@ -29,6 +29,7 @@
     "test:retention-monthly-preview": "node --env-file-if-exists=.env scripts/test-retention-monthly-preview.mjs",
     "test:booking-retention": "node --env-file-if-exists=.env scripts/test-booking-retention.mjs",
     "retention:maintenance-preview": "node scripts/maintenance-preview.mjs",
+    "retention:maintenance-apply": "node scripts/maintenance-apply.mjs",
     "proxy:origin": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/local-origin.mjs",
     "proxy:local": "node --env-file-if-exists=.env scripts/local-proxy.mjs",
     "test:proxy": "node --env-file-if-exists=.env scripts/test-local-proxy.mjs",
