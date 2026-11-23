@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { request as httpsRequest } from "node:https";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,6 +33,18 @@ const bookingSecret = randomBytes(32).toString("hex");
 const authHashKey = randomBytes(32).toString("hex");
 const bookingHashKey = randomBytes(32).toString("hex");
 const token = randomBytes(32).toString("hex");
+const resendKey = "test-resend-key-not-real";
+const capturedEmail = "/tmp/omnidesk-verification.json";
+// Capture the provider request inside the ephemeral origin without sending email.
+const resendPreload = `data:text/javascript,${encodeURIComponent(`
+  import { writeFile } from "node:fs/promises";
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input, options) => {
+    if (input !== "https://api.resend.com/emails") return realFetch(input, options);
+    await writeFile(${JSON.stringify(capturedEmail)}, options.body, { mode: 0o600 });
+    return new Response(null, { status: 202 });
+  };
+`)}`;
 const temp = await mkdtemp(join(tmpdir(), "omnidesk-unix-image-"));
 const caddyfile = fileURLToPath(new URL("../ops/Caddyfile.example", import.meta.url));
 const startScript = fileURLToPath(new URL("../ops/start-caddy.sh", import.meta.url));
@@ -59,6 +72,29 @@ async function waitFor(check, label) {
   throw new Error(`Timed out waiting for ${label}: ${lastError?.message ?? "not ready"}`);
 }
 function hash(key, ip) { return createHmac("sha256", key).update(ip).digest("hex"); }
+
+function throughCaddy(port, ca, path, { headers = {}, body, timeout = 5000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const request = httpsRequest({
+      hostname: "127.0.0.1", port, servername: "localhost", ca, rejectUnauthorized: true, path,
+      method: body === undefined ? "GET" : "POST",
+      headers: { host: `localhost:${port}`, ...headers },
+      agent: false, timeout,
+    }, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("end", () => resolve({
+        status: response.statusCode,
+        headers: response.headers,
+        body: Buffer.concat(chunks).toString("utf8"),
+      }));
+      response.on("error", reject);
+    });
+    request.on("error", reject);
+    request.on("timeout", () => request.destroy(new Error("HTTPS request to Caddy timed out")));
+    request.end(body);
+  });
+}
 
 try {
   const invalidMode = spawnSync(process.execPath, [fileURLToPath(new URL("local-origin.mjs", import.meta.url))], {
@@ -97,17 +133,19 @@ try {
     "chown 10001:20000 /run/omnidesk && chmod 750 /run/omnidesk");
 
   const port = await freePort();
-  const base = `http://127.0.0.1:${port}`;
+  const base = `https://localhost:${port}`;
   await docker("run", "-d", "--name", originName, "--user", "10001:20000",
     "--add-host", "host.docker.internal:host-gateway",
     "-v", `${volume}:/run/omnidesk`,
     "-e", `DATABASE_URL=${appUrl.toString()}`, "-e", `BETTER_AUTH_SECRET=${randomBytes(32).toString("hex")}`,
-    "-e", `BETTER_AUTH_URL=${base}`, "-e", "AUTH_VERIFICATION_MODE=off",
+    "-e", `BETTER_AUTH_URL=${base}`, "-e", "AUTH_VERIFICATION_MODE=resend",
+    "-e", `RESEND_API_KEY=${resendKey}`, "-e", "RESEND_FROM_EMAIL=accesso@example.invalid",
     "-e", "AUTH_RATE_LIMIT_ENABLED=true", "-e", "PUBLIC_BOOKING_ENABLED=true",
     "-e", `AUTH_PROXY_SECRET=${authSecret}`, "-e", `AUTH_IP_HASH_KEY=${authHashKey}`,
     "-e", `PUBLIC_BOOKING_PROXY_SECRET=${bookingSecret}`, "-e", `PUBLIC_BOOKING_IP_HASH_KEY=${bookingHashKey}`,
     "-e", "OMNIDESK_ORIGIN_SOCKET=/run/omnidesk/origin.sock",
-    "-e", "OMNIDESK_ORIGIN_SOCKET_MODE=0660", name);
+    "-e", "OMNIDESK_ORIGIN_SOCKET_MODE=0660", name,
+    "node", "--import", resendPreload, "scripts/local-origin.mjs");
   await waitFor(async () => {
     const state = await docker("inspect", "--format", "{{.State.Running}}", originName);
     if (state !== "true") throw new Error("Next container exited");
@@ -120,35 +158,66 @@ try {
     "const n=require('node:net');const c=n.connect('/run/omnidesk/origin.sock');c.on('connect',()=>process.exit(2));c.on('error',e=>process.exit(e.code==='EACCES'?0:1))");
 
   await docker("run", "-d", "--name", proxyName, "--user", "10002:20000",
-    "-p", `127.0.0.1:${port}:8080`, "-v", `${volume}:/run/omnidesk`,
+    "-p", `127.0.0.1:${port}:${port}`, "-v", `${volume}:/run/omnidesk`,
     "-v", `${caddyfile}:/etc/caddy/Caddyfile:ro`, "-v", `${startScript}:/etc/caddy/start-caddy.sh:ro`,
-    "-e", "OMNIDESK_SITE_ADDRESS=:8080", "-e", `AUTH_PROXY_SECRET=${authSecret}`,
+    "-e", `OMNIDESK_SITE_ADDRESS=localhost:${port}`, "-e", `AUTH_PROXY_SECRET=${authSecret}`,
     "-e", `PUBLIC_BOOKING_PROXY_SECRET=${bookingSecret}`,
     "-e", "XDG_CONFIG_HOME=/tmp/caddy-config", "-e", "XDG_DATA_HOME=/tmp/caddy-data",
     "caddy:2.10.2-alpine", "/etc/caddy/start-caddy.sh");
-  await waitFor(async () => (await fetch(base, { signal: AbortSignal.timeout(1000) })).ok, "Caddy to Next over Unix");
+  let ca;
+  await waitFor(async () => {
+    ca = await docker("exec", proxyName, "cat", "/tmp/caddy-data/caddy/pki/authorities/local/root.crt");
+    return ca.includes("BEGIN CERTIFICATE");
+  }, "Caddy local CA");
+  const request = (path, options) => throughCaddy(port, ca, path, options);
+  const healthy = async () => (await request("/", { timeout: 1000 })).status === 200;
+  await waitFor(healthy, "Caddy HTTPS to Next over Unix");
   await docker("exec", originName, "sh", "-c",
     "output=$(timeout 20s node scripts/local-origin.mjs 2>&1); status=$?; if [ \"$status\" -ne 0 ] && printf '%s' \"$output\" | grep -q 'Origin socket is already active'; then exit 0; fi; printf '%s' \"$output\" | grep -E 'Origin socket|EADDRINUSE|Error' | head -n 3; exit 1");
-  assert((await fetch(base, { signal: AbortSignal.timeout(1000) })).ok,
-    "A second origin process disrupted the active socket");
+  assert(await healthy(), "A second origin process disrupted the active socket");
 
   const directCode = `const h=require('node:http');const r=h.request({socketPath:'/run/omnidesk/origin.sock',path:'/api/auth/sign-up/email',method:'POST',headers:{origin:${JSON.stringify(base)},'content-type':'application/json'}},x=>{x.resume();x.on('end',()=>process.exit(x.statusCode===403?0:1))});r.on('error',()=>process.exit(2));r.end(JSON.stringify({name:'Direct',email:'direct@example.invalid',password:'password-12345'}));`;
   await docker("exec", originName, "node", "-e", directCode);
 
   const email = `unix-${randomBytes(5).toString("hex")}@example.invalid`;
-  const signup = await fetch(`${base}/api/auth/sign-up/email`, {
-    method: "POST", headers: { origin: base, "content-type": "application/json",
-      "x-auth-client-ip": "203.0.113.99", "x-auth-proxy-secret": "forged", "x-forwarded-for": "203.0.113.99" },
-    body: JSON.stringify({ name: "Unix Test", email, password: randomBytes(20).toString("base64url") }),
+  const credentials = { email, password: randomBytes(20).toString("base64url") };
+  const authPost = (route, body, headers) => request(`/api/auth/${route}`, {
+    headers: { origin: base, "content-type": "application/json", ...headers },
+    body: JSON.stringify(body), timeout: 10000,
+  });
+  const signup = await authPost("sign-up/email", { name: "Unix Test", ...credentials }, {
+    "x-auth-client-ip": "203.0.113.99", "x-auth-proxy-secret": "forged", "x-forwarded-for": "203.0.113.99",
   });
   assert.equal(signup.status, 200, `Signup over Unix returned ${signup.status}`);
-  assert((await signup.json()).user.id, "Signup over Unix did not create a user");
+  const account = JSON.parse(signup.body);
+  assert(account.user.id, "Signup over Unix did not create a user");
+  assert.equal(account.token, null);
+  assert.equal(signup.headers["set-cookie"], undefined);
   const authRows = await db.query("SELECT ip_hash FROM app.auth_ip_limits WHERE action = 'sign-up'");
   assert.equal(authRows.rowCount, 1);
   assert.notEqual(authRows.rows[0].ip_hash, hash(authHashKey, "203.0.113.99"));
 
+  const delivered = JSON.parse(await docker("exec", originName, "cat", capturedEmail));
+  assert.deepEqual(delivered.to, [email]);
+  const link = new URL(delivered.text.match(/https:\/\/\S+/)?.[0]);
+  assert.equal(link.origin, base);
+  assert.equal(link.pathname, "/api/auth/verify-email");
+  const verificationToken = link.searchParams.get("token");
+  assert(verificationToken, "Verification email did not contain a signed token");
+
+  const denied = await authPost("sign-in/email", credentials);
+  assert.equal(denied.status, 403);
+  assert.equal(JSON.parse(denied.body).code, "EMAIL_NOT_VERIFIED");
+  assert.equal(denied.headers["set-cookie"], undefined);
+  assert.equal((await request(link.pathname + link.search)).status, 302);
+  const signedIn = await authPost("sign-in/email", credentials);
+  assert.equal(signedIn.status, 200);
+  assert(signedIn.headers["set-cookie"]?.some((cookie) =>
+    cookie.startsWith("__Secure-better-auth.session_token=") && /;\s*Secure(?:;|$)/i.test(cookie)),
+  "Verified sign-in through Caddy did not set a Secure session cookie");
+
   await docker("stop", "-t", "10", originName);
-  const stoppedOrigin = await fetch(base, { signal: AbortSignal.timeout(3000) });
+  const stoppedOrigin = await request("/", { timeout: 3000 });
   assert.equal(stoppedOrigin.status, 502, "Caddy did not fail closed while Next was stopped");
   assert.equal(await docker("run", "--rm", "--user", "10001:20000", "-v", `${volume}:/run/omnidesk`,
     "node:24-alpine", "node", "-e",
@@ -157,7 +226,7 @@ try {
   await docker("start", originName);
   await waitFor(async () => {
     if ((await docker("inspect", "--format", "{{.State.Running}}", originName)) !== "true") return false;
-    return (await fetch(base, { signal: AbortSignal.timeout(1000) })).ok;
+    return healthy();
   }, "Caddy to restarted Next");
   await docker("exec", originName, "node", "-e",
     "const f=require('node:fs');const s=f.statSync('/run/omnidesk/origin.sock');process.exit(s.isSocket()&&s.uid===10001&&s.gid===20000&&(s.mode&0o777)===0o660?0:1)");
@@ -165,22 +234,21 @@ try {
   const bookingPath = `/api/v1/public/booking/${token}/availability?day=2026-10-28`;
   const directBookingCode = `const h=require('node:http');h.get({socketPath:'/run/omnidesk/origin.sock',path:${JSON.stringify(bookingPath)}},x=>{x.resume();x.on('end',()=>process.exit(x.statusCode===403?0:1))}).on('error',()=>process.exit(2));`;
   await docker("exec", originName, "node", "-e", directBookingCode);
-  const booking = await fetch(`${base}${bookingPath}`, { headers: {
+  const booking = await request(bookingPath, { headers: {
     "x-booking-client-ip": "203.0.113.99", "x-booking-proxy-secret": "forged", "x-forwarded-for": "203.0.113.99",
   } });
   assert.equal(booking.status, 404, "Unknown booking link did not return 404");
-  assert(booking.headers.get("cache-control")?.split(",").every((value) => value.trim() === "no-store"));
-  assert(booking.headers.get("referrer-policy")?.split(",").every((value) => value.trim() === "no-referrer"));
+  assert(booking.headers["cache-control"]?.split(",").every((value) => value.trim() === "no-store"));
+  assert(booking.headers["referrer-policy"]?.split(",").every((value) => value.trim() === "no-referrer"));
   const bookingRows = await db.query("SELECT ip_hash FROM app.public_booking_ip_limits");
   assert.equal(bookingRows.rowCount, 1);
   assert.notEqual(bookingRows.rows[0].ip_hash, hash(bookingHashKey, "203.0.113.99"));
   await docker("restart", "-t", "10", proxyName);
-  await waitFor(async () => (await fetch(base, { signal: AbortSignal.timeout(1000) })).ok,
-    "restarted Caddy to Next over Unix");
-  const bookingAfterRestart = await fetch(`${base}${bookingPath}`);
+  await waitFor(healthy, "restarted Caddy to Next over Unix");
+  const bookingAfterRestart = await request(bookingPath);
   assert.equal(bookingAfterRestart.status, 404, "Booking guard changed after Caddy restart");
   await docker("kill", "-s", "KILL", originName);
-  const crashedOrigin = await fetch(base, { signal: AbortSignal.timeout(3000) });
+  const crashedOrigin = await request("/", { timeout: 3000 });
   assert.equal(crashedOrigin.status, 502, "Caddy did not fail closed after an abrupt Next exit");
   await docker("run", "--rm", "--user", "10001:20000", "-v", `${volume}:/run/omnidesk`,
     "node:24-alpine", "node", "-e",
@@ -188,11 +256,11 @@ try {
   await docker("start", originName);
   await waitFor(async () => {
     if ((await docker("inspect", "--format", "{{.State.Running}}", originName)) !== "true") return false;
-    return (await fetch(base, { signal: AbortSignal.timeout(1000) })).ok;
+    return healthy();
   }, "Next recovery after SIGKILL");
   await docker("exec", originName, "node", "-e",
     "const f=require('node:fs');const s=f.statSync('/run/omnidesk/origin.sock');process.exit(s.isSocket()&&s.uid===10001&&s.gid===20000&&(s.mode&0o777)===0o660?0:1)");
-  assert.equal((await fetch(`${base}${bookingPath}`)).status, 404,
+  assert.equal((await request(bookingPath)).status, 404,
     "Booking guard changed after abrupt Next restart");
   await docker("kill", "-s", "KILL", originName);
   await docker("run", "--rm", "--user", "10001:20000", "-v", `${volume}:/run/omnidesk`,
@@ -206,9 +274,14 @@ try {
   await docker("run", "--rm", "--user", "10001:20000", "-v", `${volume}:/run/omnidesk`,
     "node:24-alpine", "node", "-e",
     "const f=require('node:fs');const s=f.lstatSync('/run/omnidesk/origin.sock');process.exit(s.isFile()?0:1)");
-  const logs = `${await docker("logs", proxyName)}\n${await docker("logs", originName)}`;
-  assert(!logs.includes(token) && !logs.includes(authSecret) && !logs.includes(bookingSecret), "Logs exposed token or proxy secret");
-  console.log("Caddy + Next over Unix passed: separate users, graceful and abrupt restarts, guarded auth and redacted logs");
+  const proxyLogs = await docker("logs", proxyName);
+  assert(proxyLogs.split("\n").some((line) =>
+    line.includes('"logger":"http.log.access') && line.includes('"status":302') && line.includes('"method":"GET"')),
+  "Caddy did not record the verification redirect in its access log");
+  const logs = `${proxyLogs}\n${await docker("logs", originName)}`;
+  assert([token, verificationToken, link.pathname, authSecret, bookingSecret, resendKey]
+    .every((sensitive) => !logs.includes(sensitive)), "Logs exposed a sensitive path, token or secret");
+  console.log("Caddy HTTPS + Next over Unix passed: private socket, email verification, secure session, restarts and redacted logs");
 } finally {
   await docker("rm", "-f", proxyName, originName).catch(() => undefined);
   await docker("volume", "rm", volume).catch(() => undefined);
