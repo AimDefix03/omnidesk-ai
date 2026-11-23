@@ -328,7 +328,7 @@ try {
   await publicPage.locator(".slot-button").first().click();
   await publicPage.locator('input[name="name"]').fill("Cliente pubblico browser");
   await publicPage.locator('input[name="contact"]').fill("public-browser@example.invalid");
-  await publicPage.locator('input[name="confirmed"]').check();
+  await publicPage.getByRole("checkbox", { name: "Confermo l’appuntamento selezionato", exact: true }).check();
   await publicPage.getByRole("button", { name: "Conferma prenotazione" }).click();
   await publicPage.getByRole("status").getByText("Prenotazione confermata", { exact: false }).waitFor();
   await assertAccessible(publicPage, "public booking mobile");

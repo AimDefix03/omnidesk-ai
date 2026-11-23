@@ -65,7 +65,7 @@ export function PublicBookingPanel({ token, timeZone, services }: { token: strin
       <h2>Conferma prenotazione</h2><p>{format(selected.startsAt)} · {selected.staffName} · {timeZone}</p>
       <label>Nome <input name="name" required maxLength={120} /></label>
       <label>Email per la conferma <input name="contact" type="email" required maxLength={200} /></label>
-      <label className="checkbox-label"><input name="confirmed" type="checkbox" required /> Confermo l’appuntamento e l’uso dei miei dati per gestire la prenotazione</label>
+      <label className="checkbox-label"><input name="confirmed" type="checkbox" required /> Confermo l’appuntamento selezionato</label>
       <button className="button button-primary" disabled={pending}>Conferma prenotazione</button>
       <p className="muted">La conferma indica il salvataggio nel database. L’email viene inviata solo se il servizio notifiche è configurato.</p>
     </form>}
