@@ -15,6 +15,7 @@ function createAuth() {
     database: getPool(),
     secret,
     baseURL,
+    disabledPaths: verification.resendViaSignInOnly ? ["/send-verification-email"] : undefined,
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: verification.enabled,

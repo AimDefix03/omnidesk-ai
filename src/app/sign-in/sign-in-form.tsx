@@ -8,7 +8,7 @@ type AuthFailure = { code?: string; message?: string } | null;
 function failureMessage(mode: "sign-in" | "sign-up", status: number, failure: AuthFailure): string {
   if (status === 429) return "Troppi tentativi ravvicinati. Attendi qualche minuto e riprova.";
   if (mode === "sign-in" && failure?.code === "EMAIL_NOT_VERIFIED") {
-    return "Verifica la tua email prima di accedere. Ti abbiamo inviato un nuovo link di verifica.";
+    return "Verifica la tua email prima di accedere. Se il link non arriva, controlla lo spam e riprova più tardi.";
   }
   if (failure?.code === "VALIDATION_ERROR" && /email/i.test(failure.message ?? "")) {
     return "Inserisci un indirizzo email completo, per esempio nome@dominio.it.";

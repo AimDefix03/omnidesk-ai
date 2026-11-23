@@ -63,13 +63,15 @@ La conferma indica che la prenotazione è nel database. Spostamento e cancellazi
 
 `npm run notifications:once` elabora fino a 25 eventi in attesa; `npm run notifications:worker` ripete il ciclo ogni 15 secondi finché il processo resta attivo. Senza `RESEND_API_KEY` e `RESEND_FROM_EMAIL` il worker non invia nulla e lascia gli eventi in attesa. Configurare un mittente verificato e una chiave con permesso di invio soltanto in `.env.local` o nel secret manager, poi avviare il worker come processo separato. Il worker usa una chiave idempotente per evento, retry con backoff, stato osservabile in dashboard e scarta eventi superati da una modifica successiva; non invia a contatti che non sono email e non recupera automaticamente eventi più vecchi di 23 ore. I test usano un server email locale simulato: nessuna email reale è stata verificata. Google Calendar rimane opzionale e non implementato.
 
+Per la verifica degli account, impostare `AUTH_VERIFICATION_MODE=resend` nel processo Next con `BETTER_AUTH_URL` pari all'origine HTTPS, `RESEND_API_KEY` e `RESEND_FROM_EMAIL`. La registrazione lascia l'account senza sessione fino alla verifica del link. Il reinvio avviene dopo un tentativo di accesso con password valida. `npm run test:email-verification` prova il flusso con un provider simulato. I passaggi di configurazione e collaudo reale sono in [INTEGRATIONS.md](docs/INTEGRATIONS.md#verifica-email-degli-account).
+
 ## AI Core informativo
 
 Configurare `OPENAI_API_KEY` in `.env.local` per la chat; opzionalmente `OPENAI_MODEL` (default `gpt-6-luna`). La chiave resta sul server. `POST /api/v1/ai/chat` usa `x-organization-id` come selettore e verifica sessione e membership. La prima chiamata Responses richiede il solo tool `lookup_business_info`; il backend cerca al massimo tre fonti pubblicate del tenant e una seconda chiamata formula la risposta. Entrambe usano `store: false`. La quota è 25 richieste al giorno per organizzazione; l'audit registra stato, modello, conteggi e token, senza domanda o testo della risposta. Se non trova fonti pertinenti, restituisce un fallback deterministico. La ricerca è lessicale, non semantica: può mancare fonti espresse con sinonimi. Le fonti sono testo amministrato dall'organizzazione, non verifica esterna dei fatti.
 
 La prova reale, separata dalla CI, richiede la chiave e una build aggiornata: `node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/test-ai-live.mjs`. Crea e rimuove un database isolato e invia una domanda al provider; comporta consumo API. Nessuna chiave è necessaria per `npm run test:ai` o per la CI.
 
-Questa versione non include ancora inviti, verifica email, un rate limit per IP/utente o RLS. Better Auth può limitare i tentativi ravvicinati con una risposta `429`; la pagina di accesso la segnala. Il runtime ha grant SQL limitati alle tabelle necessarie, ma il controllo tenant resta nell'applicazione. Non è pronta per essere esposta pubblicamente.
+La pagina di accesso segnala `429` quando i tentativi superano i limiti configurati. L'applicazione verifica il tenant e il ruolo su ogni operazione e usa credenziali PostgreSQL a privilegi ridotti. Lo stato del rilascio pubblico è in [PHASE4_RELEASE_GATE.md](docs/PHASE4_RELEASE_GATE.md).
 
 ## CI
 

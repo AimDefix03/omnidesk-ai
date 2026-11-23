@@ -26,6 +26,7 @@ const messages = [];
 const proxySecret = randomBytes(32).toString("hex");
 let adminConnected = false;
 let app;
+let publicApp;
 let sink;
 let browser;
 
@@ -65,13 +66,19 @@ try {
   if (migration.error || migration.status !== 0) throw new Error("Could not apply email verification test migrations");
 
   sink = createHttpServer(async (request, response) => {
-    if (request.method !== "POST" || request.url !== "/capture") {
+    if (request.method !== "POST" || !["/capture", "/resend"].includes(request.url)) {
       response.writeHead(404).end();
       return;
     }
     let raw = "";
     for await (const chunk of request) raw += chunk;
     const message = JSON.parse(raw);
+    if (request.url === "/resend") {
+      const accepted = messages.some((item) => item.transport === "resend");
+      messages.push({ ...message, transport: "resend", authorization: request.headers.authorization, accepted });
+      response.writeHead(accepted ? 200 : 503).end(accepted ? '{"id":"test-delivery"}' : "private-provider-response");
+      return;
+    }
     messages.push(message);
     response.writeHead(204).end();
   });
@@ -217,13 +224,89 @@ try {
   await page.getByRole("button", { name: "Accedi alla dashboard" }).click();
   await page.waitForURL(`${origin}/dashboard`);
 
-  console.log("Email verification passed: no early session, deny, valid/invalid/expired links, tenant isolation and browser flow");
+  const publicPort = await freePort();
+  const publicOrigin = "https://taskkpilot.example.invalid";
+  const localPublicApp = `http://127.0.0.1:${publicPort}`;
+  // Redirect only the Resend request inside this test process to the local fixture.
+  const preload = `data:text/javascript,${encodeURIComponent(`
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (input, options) => realFetch(
+      input === "https://api.resend.com/emails" ? "http://127.0.0.1:${sinkAddress.port}/resend" : input,
+      options,
+    );
+  `)}`;
+  publicApp = spawn(process.execPath, ["--import", preload, nextCli, "start", "-p", String(publicPort), "-H", "127.0.0.1"], {
+    cwd: root,
+    env: {
+      ...process.env,
+      DATABASE_URL: appUrl.toString(),
+      BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+      BETTER_AUTH_URL: publicOrigin,
+      AUTH_VERIFICATION_MODE: "resend",
+      AUTH_VERIFICATION_TTL_SECONDS: "3600",
+      RESEND_API_KEY: "test-resend-key-not-real",
+      RESEND_FROM_EMAIL: "accesso@example.invalid",
+      AUTH_RATE_LIMIT_ENABLED: "true",
+      AUTH_PROXY_SECRET: proxySecret,
+      AUTH_IP_HASH_KEY: randomBytes(32).toString("hex"),
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let publicLog = "";
+  publicApp.stderr.on("data", (chunk) => { publicLog += chunk; });
+  await waitFor(async () => (await fetch(localPublicApp, { signal: AbortSignal.timeout(1000) })).ok, "Next with public identity origin");
+  const forwardHeaders = { "x-forwarded-host": new URL(publicOrigin).host, "x-forwarded-proto": "https" };
+  const authPost = (route, body, trusted = true) => fetch(`${localPublicApp}/api/auth/${route}`, {
+    method: "POST", headers: {
+      ...forwardHeaders, origin: publicOrigin, "content-type": "application/json",
+      ...(trusted ? { "x-auth-proxy-secret": proxySecret, "x-auth-client-ip": "203.0.113.31" } : {}),
+    },
+    body: JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(10000),
+  });
+  const publicUser = { name: "Resend Test", email: `public-${randomBytes(5).toString("hex")}@example.invalid`, password: randomBytes(20).toString("base64url") };
+  const credentials = { email: publicUser.email, password: publicUser.password };
+  assert.equal((await authPost("sign-up/email", publicUser, false)).status, 403);
+  const publicSignup = await authPost("sign-up/email", publicUser);
+  assert.equal(publicSignup.status, 200);
+  assert.equal((await publicSignup.json()).token, null);
+  assert.equal(publicSignup.headers.getSetCookie().length, 0);
+  const rejected = messages.find((item) => item.transport === "resend");
+  assert.equal(rejected?.accepted, false, "Resend failure fixture not reached");
+  assert.equal((await authPost("send-verification-email", { email: publicUser.email })).status, 404);
+  assert.equal((await authPost("sign-in/email", { ...credentials, password: "incorrect-password" })).status, 401);
+  assert.equal(messages.filter((item) => item.transport === "resend").length, 1, "Unprotected request triggered a resend");
+  const publicDenied = await authPost("sign-in/email", credentials);
+  assert.equal(publicDenied.status, 403);
+  assert.equal((await publicDenied.json()).code, "EMAIL_NOT_VERIFIED");
+  assert.equal(publicDenied.headers.getSetCookie().length, 0);
+  const delivered = messages.find((item) => item.transport === "resend" && item.accepted);
+  assert(delivered, "Valid sign-in did not resend the verification after provider failure");
+  assert.deepEqual(delivered.to, [publicUser.email]);
+  assert.equal(delivered.from, "accesso@example.invalid");
+  assert.equal(delivered.authorization, "Bearer test-resend-key-not-real");
+  const publicLink = new URL(delivered.text.match(/https:\/\/\S+/)?.[0]);
+  assert.equal(publicLink.origin, publicOrigin);
+  assert.equal(publicLink.pathname, "/api/auth/verify-email");
+  assert(publicLink.searchParams.get("token"));
+  const publicVerify = await fetch(`${localPublicApp}${publicLink.pathname}${publicLink.search}`, { headers: forwardHeaders, redirect: "manual" });
+  assert.equal(publicVerify.status, 302);
+  const publicSignedIn = await authPost("sign-in/email", credentials);
+  assert.equal(publicSignedIn.status, 200);
+  assert(publicSignedIn.headers.getSetCookie().some((cookie) => cookie.includes("Secure")), "Public sign-in did not set a Secure cookie");
+  assert(!/test-resend-key-not-real|private-provider-response/.test(publicLog), "Provider credentials or response leaked into the logs");
+
+  console.log("Email verification passed: local browser flow and public-origin Resend contract, failure recovery, protected resend and secure session");
 } finally {
   await browser?.close();
   if (app && app.exitCode === null) {
     app.kill("SIGTERM");
     await Promise.race([new Promise((resolve) => app.once("exit", resolve)), delay(5000)]);
     if (app.exitCode === null) app.kill("SIGKILL");
+  }
+  if (publicApp && publicApp.exitCode === null && publicApp.signalCode === null) {
+    publicApp.kill("SIGTERM");
+    await Promise.race([new Promise((resolve) => publicApp.once("exit", resolve)), delay(5000, undefined, { ref: false })]);
+    if (publicApp.exitCode === null && publicApp.signalCode === null) publicApp.kill("SIGKILL");
   }
   if (sink) await new Promise((resolve) => sink.close(resolve));
   await database.end().catch(() => undefined);
