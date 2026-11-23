@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
@@ -360,10 +361,13 @@ try {
   });
   const emailPort = await freePort();
   await new Promise((resolve) => mockEmailServer.listen(emailPort, "127.0.0.1", resolve));
-  async function runWorker(port = emailPort) {
-    const child = spawn(process.execPath, [fileURLToPath(new URL("notification-worker.mjs", import.meta.url))], {
-      cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RESEND_API_KEY: "test-key-not-real", RESEND_FROM_EMAIL: "test@example.invalid", RESEND_API_URL: `http://127.0.0.1:${port}/emails` }, stdio: "ignore",
+  function startWorker(port, args = [], stdio = "ignore") {
+    return spawn(process.execPath, [fileURLToPath(new URL("notification-worker.mjs", import.meta.url)), ...args], {
+      cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RESEND_API_KEY: "test-key-not-real", RESEND_FROM_EMAIL: "test@example.invalid", RESEND_API_URL: `http://127.0.0.1:${port}/emails` }, stdio,
     });
+  }
+  async function runWorker(port = emailPort) {
+    const child = startWorker(port);
     const code = await Promise.race([new Promise((resolve) => child.once("exit", resolve)), delay(15000).then(() => { child.kill("SIGKILL"); return -1; })]);
     assert(code === 0, `Email worker failed: ${code}`);
   }
@@ -587,6 +591,86 @@ try {
     "Expired lease recovery sent email or failed to settle");
   assert((await testDb.query("SELECT status FROM app.outbox_events WHERE organization_id = $1 AND id = $2", [orgB, recentOtherEvent])).rows[0].status === "pending",
     "Expiry changed a recent scheduled event of the other tenant");
+  await new Promise((resolve) => mockEmailServer.close(resolve));
+  mockEmailServer = null;
+
+  await testDb.query(`UPDATE app.outbox_events SET next_attempt_at = CURRENT_TIMESTAMP - INTERVAL '1 minute'
+    WHERE organization_id = $1 AND id = $2`, [orgB, recentOtherEvent]);
+  const queuedAfterStop = (await testDb.query(`INSERT INTO app.outbox_events
+    (organization_id, appointment_id, event_type) VALUES ($1, $2, 'appointment.created') RETURNING id`,
+  [orgB, otherTenantAppointment])).rows[0].id;
+  let receiveDelivery;
+  let releaseDelivery;
+  const deliveryReceived = new Promise((resolve) => { receiveDelivery = resolve; });
+  const deliveryReleased = new Promise((resolve) => { releaseDelivery = resolve; });
+  const deliveredKeys = [];
+  mockEmailServer = createHttpServer(async (request, response) => {
+    for await (const chunk of request) void chunk;
+    deliveredKeys.push(request.headers["idempotency-key"]);
+    receiveDelivery();
+    await deliveryReleased;
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ id: "shutdown-delivery" }));
+  });
+  const stopPort = await freePort();
+  await new Promise((resolve) => mockEmailServer.listen(stopPort, "127.0.0.1", resolve));
+
+  async function within(promise, message) {
+    return Promise.race([promise, delay(5000, undefined, { ref: false }).then(() => { throw new Error(message); })]);
+  }
+
+  const drainingWorker = startWorker(stopPort, ["--loop"], ["ignore", "pipe", "ignore"]);
+  const drainExit = once(drainingWorker, "exit");
+  let acknowledgeStop;
+  const stopAcknowledged = new Promise((resolve) => { acknowledgeStop = resolve; });
+  let drainLog = "";
+  drainingWorker.stdout.on("data", (chunk) => {
+    drainLog += chunk;
+    if (drainLog.includes("Notification worker stopping")) acknowledgeStop();
+  });
+  try {
+    await within(deliveryReceived, "Worker did not reach the provider before shutdown");
+    assert(drainingWorker.kill("SIGTERM"), "Could not request worker shutdown");
+    await within(stopAcknowledged, "Worker did not acknowledge SIGTERM");
+    assert(drainingWorker.exitCode === null && drainingWorker.signalCode === null, "Worker exited before its delivery finished");
+    releaseDelivery();
+    const [code, signal] = await within(drainExit, "Worker did not exit after its delivery finished");
+    assert(code === 0 && signal === null, "Worker did not shut down cleanly after delivery");
+  } finally {
+    releaseDelivery();
+    if (drainingWorker.exitCode === null && drainingWorker.signalCode === null) drainingWorker.kill("SIGKILL");
+    await drainExit;
+  }
+  const stoppedDelivery = (await testDb.query(`SELECT status, external_id, locked_at, processed_at FROM app.outbox_events
+    WHERE organization_id = $1 AND id = $2`, [orgB, recentOtherEvent])).rows[0];
+  assert(stoppedDelivery.status === "succeeded" && stoppedDelivery.external_id === "shutdown-delivery" &&
+    stoppedDelivery.locked_at === null && stoppedDelivery.processed_at, "Worker exited without persisting the in-flight result");
+  const stillQueued = (await testDb.query(`SELECT status, attempt_count FROM app.outbox_events
+    WHERE organization_id = $1 AND id = $2`, [orgB, queuedAfterStop])).rows[0];
+  assert(stillQueued.status === "pending" && stillQueued.attempt_count === 0 &&
+    deliveredKeys.length === 1 && deliveredKeys[0] === recentOtherEvent, "Worker claimed another event after SIGTERM");
+
+  await testDb.query(`UPDATE app.outbox_events SET next_attempt_at = CURRENT_TIMESTAMP + INTERVAL '1 hour'
+    WHERE organization_id = $1 AND id = $2`, [orgB, queuedAfterStop]);
+  const idleWorker = startWorker(stopPort, ["--loop"]);
+  const idleExit = once(idleWorker, "exit");
+  try {
+    let polling = false;
+    const deadline = Date.now() + 5000;
+    while (!polling && Date.now() < deadline) {
+      ({ rows: [{ polling }] } = await testDb.query(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND application_name = 'omnidesk-notifications'
+          AND state = 'idle' AND query LIKE '%FROM next WHERE e.id = next.id%') AS polling`));
+      if (!polling) await delay(50);
+    }
+    assert(polling, "Idle worker did not reach its polling wait");
+    assert(idleWorker.kill("SIGTERM"), "Could not stop idle worker");
+    const [code, signal] = await within(idleExit, "Idle worker waited out the polling delay after SIGTERM");
+    assert(code === 0 && signal === null && deliveredKeys.length === 1, "Idle worker did not stop cleanly");
+  } finally {
+    if (idleWorker.exitCode === null && idleWorker.signalCode === null) idleWorker.kill("SIGKILL");
+    await idleExit;
+  }
   await new Promise((resolve) => mockEmailServer.close(resolve));
   mockEmailServer = null;
   console.log("Booking integration: catalog, slots, appointment lifecycle, public link, rate limits, email worker and tenant/role denial passed");

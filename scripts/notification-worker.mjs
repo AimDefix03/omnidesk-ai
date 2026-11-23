@@ -14,11 +14,16 @@ if (parsedEndpoint.protocol !== "https:" && !(parsedEndpoint.protocol === "http:
   throw new Error("RESEND_API_URL must use HTTPS or localhost");
 }
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 3, application_name: "omnidesk-notifications" });
 const loop = process.argv.includes("--loop");
-let stopping = false;
-process.on("SIGTERM", () => { stopping = true; });
-process.on("SIGINT", () => { stopping = true; });
+const shutdown = new AbortController();
+function requestShutdown() {
+  if (shutdown.signal.aborted) return;
+  shutdown.abort();
+  console.info("Notification worker stopping");
+}
+process.on("SIGTERM", requestShutdown);
+process.on("SIGINT", requestShutdown);
 
 async function claim() {
   await pool.query(`UPDATE app.outbox_events SET status = 'failed', locked_at = NULL,
@@ -124,15 +129,20 @@ async function processEvent(event) {
 try {
   do {
     let count = 0;
-    while (count < 25 && !stopping) {
+    while (count < 25 && !shutdown.signal.aborted) {
       const event = await claim();
       if (!event) break;
       await processEvent(event);
       count += 1;
     }
-    if (!loop || stopping) break;
-    await delay(15000);
-  } while (!stopping);
+    if (!loop || shutdown.signal.aborted) break;
+    try {
+      await delay(15000, undefined, { signal: shutdown.signal });
+    } catch (error) {
+      if (error.name !== "AbortError") throw error;
+    }
+  } while (!shutdown.signal.aborted);
 } finally {
   await pool.end();
 }
+if (shutdown.signal.aborted) console.info("Notification worker stopped");

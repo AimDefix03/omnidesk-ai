@@ -1,0 +1,27 @@
+[Unit]
+Description=OmniDesk booking notification worker
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=omnidesk
+Group=omnidesk-socket
+WorkingDirectory=/opt/omnidesk/current
+EnvironmentFile=/etc/omnidesk/notifications.env
+ExecStart=/usr/bin/node /opt/omnidesk/current/scripts/notification-worker.mjs --loop
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=3s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
