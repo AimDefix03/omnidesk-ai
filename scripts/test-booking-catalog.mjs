@@ -33,6 +33,7 @@ const bookingIpHashKey = randomBytes(32).toString("hex");
 let connected = false;
 let workerRoleCreated = false;
 let workerLoginCreated = false;
+const tenantReaderLogins = [];
 let server;
 let mockEmailServer;
 
@@ -44,6 +45,52 @@ async function freePort() {
   assert(address && typeof address !== "string", "Could not allocate port");
   await new Promise((resolve) => listener.close(resolve));
   return address.port;
+}
+
+async function verifyAppointmentRowSecurity(organizationIds) {
+  const counts = new Map((await testDb.query(`SELECT organization_id, count(*)::int AS count
+    FROM app.appointments WHERE organization_id = ANY($1::uuid[]) GROUP BY organization_id`,
+  [organizationIds])).rows.map((row) => [row.organization_id, row.count]));
+  const readers = organizationIds.map((organizationId, index) => {
+    const login = `${name}_reader_${index}`;
+    const password = randomBytes(24).toString("hex");
+    const url = new URL(isolatedRuntimeUrl);
+    url.username = login;
+    url.password = password;
+    return { login, password, organizationId, reader: new pg.Client({ connectionString: url.toString() }) };
+  });
+  try {
+    await testDb.query("ALTER TABLE app.appointments ENABLE ROW LEVEL SECURITY");
+    for (const { login, password, organizationId } of readers) {
+      assert(counts.get(organizationId) > 0, "RLS test requires appointments for both organizations");
+      await admin.query(`CREATE ROLE "${login}" LOGIN NOINHERIT NOBYPASSRLS PASSWORD '${password}'`);
+      tenantReaderLogins.push(login);
+      await testDb.query(`GRANT USAGE ON SCHEMA app TO "${login}"`);
+      await testDb.query(`GRANT SELECT (id, organization_id) ON app.appointments TO "${login}"`);
+      const { rows: [{ sql }] } = await testDb.query(`SELECT format(
+        'CREATE POLICY %I ON app.appointments FOR SELECT TO %I USING (organization_id = %L::uuid)',
+        $1::text, $1::text, $2::uuid) AS sql`, [login, organizationId]);
+      await testDb.query(sql);
+    }
+
+    for (const { reader, organizationId } of readers) {
+      await reader.connect();
+      const { rows: visible } = await reader.query("SELECT organization_id FROM app.appointments");
+      assert(visible.length === counts.get(organizationId) &&
+        visible.every((row) => row.organization_id === organizationId),
+      "RLS did not confine appointment reads to the authenticated database role");
+      const otherOrganization = organizationIds.find((id) => id !== organizationId);
+      const excluded = await reader.query("SELECT id FROM app.appointments WHERE organization_id = $1", [otherOrganization]);
+      assert(excluded.rowCount === 0, "RLS returned appointments explicitly requested from another organization");
+    }
+
+    const [first] = readers;
+    await testDb.query(`DROP POLICY "${first.login}" ON app.appointments`);
+    const withoutPolicy = await first.reader.query("SELECT id FROM app.appointments");
+    assert(withoutPolicy.rowCount === 0, "RLS returned appointments without a policy for the login");
+  } finally {
+    await Promise.allSettled(readers.map(({ reader }) => reader.end()));
+  }
 }
 
 try {
@@ -706,7 +753,9 @@ try {
   }
   await new Promise((resolve) => mockEmailServer.close(resolve));
   mockEmailServer = null;
-  console.log("Booking integration: catalog, slots, lifecycle, public link, rate limits, restricted email worker and tenant/role denials passed");
+  // RLS changes only this disposable database after the application and worker checks.
+  await verifyAppointmentRowSecurity([orgA, orgB]);
+  console.log("Booking integration: lifecycle, public link, limits, restricted worker, tenant denials and PostgreSQL row security rehearsal passed");
 } finally {
   if (mockEmailServer) await new Promise((resolve) => mockEmailServer.close(resolve));
   if (server && server.exitCode === null) { server.kill("SIGTERM"); await Promise.race([new Promise((resolve) => server.once("exit", resolve)), delay(5000)]); }
@@ -716,5 +765,6 @@ try {
   if (connected) await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
   if (workerLoginCreated) await admin.query(`DROP ROLE "${workerLogin}"`);
   if (workerRoleCreated) await admin.query(`DROP ROLE "${workerRole}"`);
+  for (const login of tenantReaderLogins) await admin.query(`DROP ROLE "${login}"`);
   await admin.end().catch(() => undefined);
 }
