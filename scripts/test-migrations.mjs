@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readdir } from "node:fs/promises";
@@ -22,6 +23,7 @@ let adminConnected = false;
 const migrationCli = fileURLToPath(
   new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url),
 );
+const runtimeCheck = fileURLToPath(new URL("check-db-runtime.mjs", import.meta.url));
 
 function migrate(direction, count) {
   const result = spawnSync(
@@ -36,6 +38,19 @@ function migrate(direction, count) {
   if (result.error || result.status !== 0) {
     throw new Error(`migration ${direction} failed`);
   }
+}
+
+function verifyRuntime(expectedStatus, expectedMessage, url = runtimeTestUrl) {
+  const result = spawnSync(process.execPath, [runtimeCheck], {
+    env: { ...process.env, DATABASE_URL: url.toString() },
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  if (result.error) throw result.error;
+  const output = result.stdout + result.stderr;
+  assert(!output.includes(url.toString()), "Runtime check logged the database connection URL");
+  assert.equal(result.status, expectedStatus, output);
+  assert(output.includes(expectedMessage), output);
 }
 
 try {
@@ -54,62 +69,24 @@ try {
   }
 
   await runtimeDb.connect();
-  const grants = (await runtimeDb.query(`SELECT current_user AS role,
-    has_schema_privilege(current_user, 'app', 'USAGE') AS app_usage,
-    has_schema_privilege(current_user, 'app', 'CREATE') AS app_create,
-    has_schema_privilege(current_user, 'public', 'USAGE') AS public_usage,
-    has_schema_privilege(current_user, 'public', 'CREATE') AS public_create`)).rows[0];
-  if (grants.role !== "omnidesk_app" || !grants.app_usage || grants.app_create ||
-      !grants.public_usage || grants.public_create) {
-    throw new Error("runtime database schema grants are not least-privilege");
+  verifyRuntime(0, "PostgreSQL runtime permissions verified");
+  verifyRuntime(1, "Expected a direct login as omnidesk_app", testUrl);
+
+  await testDb.query("GRANT SELECT (booking_count) ON app.booking_monthly_pending TO omnidesk_app");
+  try {
+    verifyRuntime(1, "Unexpected column grants for app.booking_monthly_pending");
+  } finally {
+    await testDb.query("REVOKE SELECT (booking_count) ON app.booking_monthly_pending FROM omnidesk_app");
   }
-  const expectedTablePrivileges = new Map([
-    ["app.ai_daily_usage", "SELECT,INSERT,UPDATE"],
-    ["app.ai_help_requests", "SELECT,INSERT,UPDATE"],
-    ["app.ai_request_audit", "SELECT,INSERT,UPDATE"],
-    ["app.app_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
-    ["app.appointments", "SELECT,INSERT,UPDATE"],
-    ["app.auth_ip_limits", "SELECT,INSERT,UPDATE,DELETE"],
-    ["app.booking_monthly_history", "SELECT"],
-    ["app.booking_monthly_pending", ""],
-    ["app.booking_idempotency", "SELECT,INSERT,UPDATE"],
-    ["app.booking_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
-    ["app.knowledge_documents", "SELECT,INSERT,UPDATE"],
-    ["app.memberships", "SELECT,INSERT,UPDATE"],
-    ["app.organizations", "SELECT,INSERT"],
-    ["app.outbox_events", "SELECT,INSERT,UPDATE"],
-    ["app.public_booking_ip_limits", "SELECT,INSERT,UPDATE,DELETE"],
-    ["app.public_booking_links", "SELECT,INSERT,UPDATE"],
-    ["app.services", "SELECT,INSERT"],
-    ["app.staff", "SELECT,INSERT,UPDATE"],
-    ["app.staff_closures", "SELECT,INSERT,DELETE"],
-    ["app.staff_services", "SELECT,INSERT"],
-    ["app.weekly_hours", "SELECT,INSERT,DELETE"],
-    ["public.account", "SELECT,INSERT,UPDATE,DELETE"],
-    ["public.pgmigrations", ""],
-    ["public.session", "SELECT,INSERT,UPDATE,DELETE"],
-    ["public.user", "SELECT,INSERT,UPDATE,DELETE"],
-    ["public.verification", "SELECT,INSERT,UPDATE,DELETE"],
-  ]);
-  const tableGrants = await runtimeDb.query(`SELECT n.nspname || '.' || c.relname AS table_name,
-    array_to_string(ARRAY(
-      SELECT right_name FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE',
-        'TRUNCATE', 'REFERENCES', 'TRIGGER']::text[]) WITH ORDINALITY AS rights(right_name, position)
-      WHERE has_table_privilege(current_user, c.oid, right_name)
-      ORDER BY position
-    ), ',') AS privileges
-    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname IN ('app', 'public') AND c.relkind IN ('r', 'p')
-    ORDER BY table_name`);
-  if (tableGrants.rows.length !== expectedTablePrivileges.size) {
-    throw new Error(`Unexpected runtime table inventory: ${tableGrants.rows.length} tables`);
+
+  await testDb.query("GRANT SELECT ON app.organizations TO omnidesk_app WITH GRANT OPTION");
+  try {
+    verifyRuntime(1, "Unexpected grant option for app.organizations");
+  } finally {
+    await testDb.query("REVOKE GRANT OPTION FOR SELECT ON app.organizations FROM omnidesk_app");
   }
-  for (const row of tableGrants.rows) {
-    const expected = expectedTablePrivileges.get(row.table_name);
-    if (expected === undefined || row.privileges !== expected) {
-      throw new Error(`Unexpected runtime table grants for ${row.table_name}: ${row.privileges}`);
-    }
-  }
+  verifyRuntime(0, "PostgreSQL runtime permissions verified");
+
   const inserted = await runtimeDb.query(
     "INSERT INTO app.organizations (name, time_zone) VALUES ('Grant test', 'Europe/Rome') RETURNING id",
   );

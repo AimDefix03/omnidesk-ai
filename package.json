@@ -13,6 +13,7 @@
     "db:up": "node --env-file-if-exists=.env scripts/migrate.mjs up",
     "db:down": "node --env-file-if-exists=.env scripts/migrate.mjs down",
     "db:test:migrations": "node --env-file-if-exists=.env scripts/test-migrations.mjs",
+    "db:verify-runtime": "node scripts/check-db-runtime.mjs",
     "auth:spike": "node --env-file-if-exists=.env scripts/auth-spike.mjs",
     "test:identity": "node --env-file-if-exists=.env scripts/test-identity-api.mjs",
     "test:email-verification": "node --env-file-if-exists=.env scripts/test-email-verification.mjs",
