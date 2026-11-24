@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,20 +10,29 @@ import pg from "pg";
 
 if (!process.env.MIGRATION_DATABASE_URL || !process.env.DATABASE_URL) throw new Error("Database URLs are required");
 const name = `omnidesk_booking_test_${randomBytes(6).toString("hex")}`;
+const workerRole = `${name}_worker_role`;
+const workerLogin = `${name}_worker_login`;
+const workerPassword = randomBytes(24).toString("hex");
 const adminUrl = process.env.MIGRATION_DATABASE_URL;
 const isolatedAdminUrl = new URL(adminUrl);
 isolatedAdminUrl.pathname = `/${name}`;
 const isolatedRuntimeUrl = new URL(process.env.DATABASE_URL);
 isolatedRuntimeUrl.pathname = `/${name}`;
+const isolatedWorkerUrl = new URL(isolatedRuntimeUrl);
+isolatedWorkerUrl.username = workerLogin;
+isolatedWorkerUrl.password = workerPassword;
 const admin = new pg.Client({ connectionString: adminUrl });
 const testDb = new pg.Client({ connectionString: isolatedAdminUrl.toString() });
 const runtimeDb = new pg.Client({ connectionString: isolatedRuntimeUrl.toString() });
+const workerDb = new pg.Client({ connectionString: isolatedWorkerUrl.toString() });
 const cwd = fileURLToPath(new URL("..", import.meta.url));
 const migrationCli = fileURLToPath(new URL("../node_modules/node-pg-migrate/bin/node-pg-migrate.js", import.meta.url));
 const nextCli = fileURLToPath(new URL("../node_modules/next/dist/bin/next", import.meta.url));
 const bookingProxySecret = randomBytes(32).toString("hex");
 const bookingIpHashKey = randomBytes(32).toString("hex");
 let connected = false;
+let workerRoleCreated = false;
+let workerLoginCreated = false;
 let server;
 let mockEmailServer;
 
@@ -46,6 +56,29 @@ try {
   });
   assert(!migrated.error && migrated.status === 0, "Migrations failed");
   await testDb.connect();
+  const workerRoleSql = await readFile(new URL("../ops/notification-worker-role.sql", import.meta.url), "utf8");
+  await testDb.query(workerRoleSql.replaceAll("omnidesk_notifications", workerRole));
+  workerRoleCreated = true;
+  await admin.query(`CREATE ROLE "${workerLogin}" LOGIN PASSWORD '${workerPassword}'`);
+  workerLoginCreated = true;
+  await admin.query(`GRANT "${workerRole}" TO "${workerLogin}" WITH INHERIT TRUE, SET FALSE`);
+  await workerDb.connect();
+  for (const sql of [
+    "SELECT 1 FROM public.session WHERE false",
+    "SELECT 1 FROM app.memberships WHERE false",
+    "SELECT 1 FROM app.knowledge_documents WHERE false",
+    "SELECT customer_name FROM app.appointments WHERE false",
+    "UPDATE app.appointments SET customer_contact = NULL WHERE false",
+    "UPDATE app.outbox_events SET organization_id = NULL WHERE false",
+    "DELETE FROM app.outbox_events WHERE false",
+  ]) {
+    try {
+      await workerDb.query(sql);
+      throw new Error("Worker database role accepted a forbidden operation");
+    } catch (error) {
+      if (error.code !== "42501") throw error;
+    }
+  }
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
@@ -339,7 +372,7 @@ try {
   const queuedBeforeMissingConfig = (await testDb.query("SELECT count(*)::integer AS count FROM app.outbox_events WHERE status = 'pending'")).rows[0].count;
   for (const [args, key, from] of [[[], "", "test@example.invalid"], [["--loop"], "secret-test-sentinel", ""]]) {
     const inactive = spawnSync(process.execPath, [fileURLToPath(new URL("notification-worker.mjs", import.meta.url)), ...args], {
-      cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RESEND_API_KEY: key, RESEND_FROM_EMAIL: from },
+      cwd, env: { ...process.env, DATABASE_URL: isolatedWorkerUrl.toString(), RESEND_API_KEY: key, RESEND_FROM_EMAIL: from },
       encoding: "utf8",
     });
     assert(inactive.status === 78 && inactive.stderr.includes("Email worker configuration missing") &&
@@ -363,7 +396,7 @@ try {
   await new Promise((resolve) => mockEmailServer.listen(emailPort, "127.0.0.1", resolve));
   function startWorker(port, args = [], stdio = "ignore") {
     return spawn(process.execPath, [fileURLToPath(new URL("notification-worker.mjs", import.meta.url)), ...args], {
-      cwd, env: { ...process.env, DATABASE_URL: isolatedRuntimeUrl.toString(), RESEND_API_KEY: "test-key-not-real", RESEND_FROM_EMAIL: "test@example.invalid", RESEND_API_URL: `http://127.0.0.1:${port}/emails` }, stdio,
+      cwd, env: { ...process.env, DATABASE_URL: isolatedWorkerUrl.toString(), RESEND_API_KEY: "test-key-not-real", RESEND_FROM_EMAIL: "test@example.invalid", RESEND_API_URL: `http://127.0.0.1:${port}/emails` }, stdio,
     });
   }
   async function runWorker(port = emailPort) {
@@ -673,12 +706,15 @@ try {
   }
   await new Promise((resolve) => mockEmailServer.close(resolve));
   mockEmailServer = null;
-  console.log("Booking integration: catalog, slots, appointment lifecycle, public link, rate limits, email worker and tenant/role denial passed");
+  console.log("Booking integration: catalog, slots, lifecycle, public link, rate limits, restricted email worker and tenant/role denials passed");
 } finally {
   if (mockEmailServer) await new Promise((resolve) => mockEmailServer.close(resolve));
   if (server && server.exitCode === null) { server.kill("SIGTERM"); await Promise.race([new Promise((resolve) => server.once("exit", resolve)), delay(5000)]); }
   await runtimeDb.end().catch(() => undefined);
+  await workerDb.end().catch(() => undefined);
   await testDb.end().catch(() => undefined);
   if (connected) await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+  if (workerLoginCreated) await admin.query(`DROP ROLE "${workerLogin}"`);
+  if (workerRoleCreated) await admin.query(`DROP ROLE "${workerRole}"`);
   await admin.end().catch(() => undefined);
 }

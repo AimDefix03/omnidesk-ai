@@ -7,8 +7,8 @@ StartLimitBurst=5
 
 [Service]
 Type=exec
-User=omnidesk
-Group=omnidesk-socket
+User=omnidesk-notify
+Group=omnidesk-notify
 WorkingDirectory=/opt/omnidesk/current
 EnvironmentFile=/etc/omnidesk/notifications.env
 ExecStart=/usr/bin/node /opt/omnidesk/current/scripts/notification-worker.mjs --loop
