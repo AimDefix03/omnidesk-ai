@@ -79,6 +79,20 @@ try {
     await testDb.query("REVOKE SELECT (booking_count) ON app.booking_monthly_pending FROM omnidesk_app");
   }
 
+  await testDb.query("GRANT UPDATE (customer_contact) ON app.appointments TO omnidesk_app");
+  try {
+    verifyRuntime(1, "Unexpected column grants for app.appointments");
+  } finally {
+    await testDb.query("REVOKE UPDATE (customer_contact) ON app.appointments FROM omnidesk_app");
+  }
+
+  await testDb.query("REVOKE UPDATE (version) ON app.appointments FROM omnidesk_app");
+  try {
+    verifyRuntime(1, "Unexpected column grants for app.appointments");
+  } finally {
+    await testDb.query("GRANT UPDATE (version) ON app.appointments TO omnidesk_app");
+  }
+
   await testDb.query("GRANT SELECT ON app.organizations TO omnidesk_app WITH GRANT OPTION");
   try {
     verifyRuntime(1, "Unexpected grant option for app.organizations");
@@ -97,6 +111,10 @@ try {
     "UPDATE app.organizations SET name = name WHERE false", "DELETE FROM app.organizations WHERE false",
     "DELETE FROM app.memberships WHERE false", "DELETE FROM app.knowledge_documents WHERE false",
     "DELETE FROM app.public_booking_links WHERE false", "SELECT * FROM app.booking_monthly_pending",
+    "UPDATE app.appointments SET customer_name = customer_name, customer_contact = customer_contact WHERE false",
+    "UPDATE app.appointments SET customer_anonymized_at = CURRENT_TIMESTAMP WHERE false",
+    "UPDATE app.appointments SET organization_id = organization_id WHERE false",
+    "UPDATE app.booking_idempotency SET payload_hash = payload_hash WHERE false",
     "INSERT INTO app.booking_monthly_history (organization_id, month, status, booking_count) VALUES (gen_random_uuid(), DATE '2026-01-01', 'confirmed', 5)",
     "UPDATE app.booking_monthly_history SET booking_count = booking_count WHERE false",
     "DELETE FROM app.booking_monthly_history WHERE false"]) {
@@ -140,7 +158,13 @@ try {
   }
   await runtimeDb.end();
 
-  migrate("down", migrationCount);
+  migrate("down", 1);
+  const rolledBack = await testDb.query(`SELECT
+    has_table_privilege('omnidesk_app', 'app.appointments', 'UPDATE') AS appointments,
+    has_table_privilege('omnidesk_app', 'app.booking_idempotency', 'UPDATE') AS idempotency`);
+  assert(rolledBack.rows[0].appointments && rolledBack.rows[0].idempotency,
+    "Column grant rollback did not restore table-level UPDATE");
+  migrate("down", migrationCount - 1);
   const afterDown = await testDb.query(
     "SELECT to_regnamespace('app') IS NOT NULL AS schema_exists, to_regclass('public.user') IS NOT NULL AS auth_user_exists, (SELECT count(*)::int FROM public.pgmigrations) AS migration_count",
   );

@@ -5,9 +5,9 @@ const expectedTablePrivileges = new Map([
   ["app.ai_help_requests", "SELECT,INSERT,UPDATE"],
   ["app.ai_request_audit", "SELECT,INSERT,UPDATE"],
   ["app.app_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
-  ["app.appointments", "SELECT,INSERT,UPDATE"],
+  ["app.appointments", "SELECT,INSERT"],
   ["app.auth_ip_limits", "SELECT,INSERT,UPDATE,DELETE"],
-  ["app.booking_idempotency", "SELECT,INSERT,UPDATE"],
+  ["app.booking_idempotency", "SELECT,INSERT"],
   ["app.booking_monthly_history", "SELECT"],
   ["app.booking_monthly_pending", ""],
   ["app.booking_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
@@ -27,6 +27,14 @@ const expectedTablePrivileges = new Map([
   ["public.session", "SELECT,INSERT,UPDATE,DELETE"],
   ["public.user", "SELECT,INSERT,UPDATE,DELETE"],
   ["public.verification", "SELECT,INSERT,UPDATE,DELETE"],
+]);
+
+const expectedColumnPrivileges = new Map([
+  ["app.appointments", [
+    "UPDATE:cancelled_at", "UPDATE:cancelled_by_user_id", "UPDATE:ends_at", "UPDATE:starts_at",
+    "UPDATE:status", "UPDATE:updated_at", "UPDATE:version",
+  ]],
+  ["app.booking_idempotency", ["UPDATE:appointment_id"]],
 ]);
 
 class PermissionError extends Error {}
@@ -55,7 +63,7 @@ async function verifyRuntime(client) {
 
   const { rows: tables } = await client.query(`
     WITH permissions AS (
-      SELECT n.nspname || '.' || c.relname AS table_name, right_name, position,
+      SELECT c.oid AS relation_oid, n.nspname || '.' || c.relname AS table_name, right_name, position,
         has_table_privilege(c.oid, right_name) AS full_table,
         CASE WHEN right_name IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
           THEN has_any_column_privilege(c.oid, right_name)
@@ -70,13 +78,25 @@ async function verifyRuntime(client) {
       CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
         'REFERENCES', 'TRIGGER', 'MAINTAIN']::text[]) WITH ORDINALITY AS rights(right_name, position)
       WHERE n.nspname IN ('app', 'public') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+    ), column_permissions AS (
+      SELECT p.table_name,
+        array_agg(p.right_name || ':' || a.attname
+          ORDER BY p.right_name COLLATE "C", a.attname COLLATE "C") AS grants
+      FROM permissions p
+      JOIN pg_attribute a ON a.attrelid = p.relation_oid AND a.attnum > 0 AND NOT a.attisdropped
+      WHERE CASE WHEN p.any_column AND NOT p.full_table
+        THEN has_column_privilege(p.relation_oid, a.attnum, p.right_name)
+        ELSE false
+      END
+      GROUP BY p.table_name
     )
     SELECT table_name,
       COALESCE(string_agg(right_name, ',' ORDER BY position) FILTER (WHERE full_table), '') AS privileges,
-      bool_or(any_column AND NOT full_table) AS extra_column_grants,
+      COALESCE(column_permissions.grants, ARRAY[]::text[]) AS column_grants,
       bool_or(can_grant) AS grant_option
     FROM permissions
-    GROUP BY table_name
+    LEFT JOIN column_permissions USING (table_name)
+    GROUP BY table_name, column_permissions.grants
     ORDER BY table_name`);
   const missingTables = new Set(expectedTablePrivileges.keys());
   for (const table of tables) {
@@ -86,7 +106,11 @@ async function verifyRuntime(client) {
     if (privileges !== expected) {
       throw new PermissionError(`Unexpected table grants for ${name} (expected ${expected || "none"}, found ${privileges || "none"})`);
     }
-    if (table.extra_column_grants) throw new PermissionError(`Unexpected column grants for ${name}`);
+    const expectedColumns = expectedColumnPrivileges.get(name) ?? [];
+    if (table.column_grants.length !== expectedColumns.length ||
+      table.column_grants.some((grant, index) => grant !== expectedColumns[index])) {
+      throw new PermissionError(`Unexpected column grants for ${name} (expected ${expectedColumns.join(", ") || "none"}, found ${table.column_grants.join(", ") || "none"})`);
+    }
     if (table.grant_option) throw new PermissionError(`Unexpected grant option for ${name}`);
   }
   if (missingTables.size > 0) {
