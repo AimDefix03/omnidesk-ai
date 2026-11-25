@@ -1,7 +1,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { getAuth } from "@/modules/identity/auth";
+import { getAuth, signUpEnabled } from "@/modules/identity/auth";
 
 import { SignInForm } from "./sign-in-form";
 
@@ -20,7 +20,7 @@ export default async function SignInPage() {
         <h1>Il tuo spazio operativo, senza rumore.</h1>
         <p>Accedi per gestire le organizzazioni di cui fai parte. Vedrai soltanto dati verificati dal server.</p>
       </div>
-      <SignInForm />
+      <SignInForm allowSignUp={signUpEnabled()} />
     </main>
   );
 }

@@ -34,6 +34,10 @@ export async function createOrganization(userId: string, input: { name: string; 
     return { id: row.id, name: row.name, timeZone: row.time_zone, role: "owner" as const };
   } catch (error) {
     await client.query("ROLLBACK");
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "23505" &&
+      "constraint" in error && error.constraint === "pilot_single_organization") {
+      throw new ApiError(409, "pilot_organization_limit", "The pilot permits a single organization");
+    }
     throw error;
   } finally {
     client.release();

@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -24,6 +25,7 @@ const authIpHashKey = randomBytes(32).toString("hex");
 let adminConnected = false;
 let server;
 let misconfiguredServer;
+let pilotServer;
 
 function expectStatus(response, status, label) {
   if (response.status !== status) {
@@ -38,6 +40,45 @@ async function freePort() {
   if (!address || typeof address === "string") throw new Error("Could not allocate port");
   await new Promise((resolve) => listener.close(resolve));
   return address.port;
+}
+
+function startNext(port, env = {}) {
+  return spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
+    cwd,
+    env: {
+      ...process.env,
+      DATABASE_URL: runtimeTestUrl.toString(),
+      BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+      BETTER_AUTH_URL: `http://127.0.0.1:${port}`,
+      AUTH_VERIFICATION_MODE: "off",
+      AUTH_SIGN_UP_ENABLED: "true",
+      AUTH_RATE_LIMIT_ENABLED: "true",
+      AUTH_PROXY_SECRET: authProxySecret,
+      AUTH_IP_HASH_KEY: authIpHashKey,
+      ...env,
+    },
+    stdio: "ignore",
+  });
+}
+
+async function waitForNext(server, origin) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (server.exitCode !== null) throw new Error("Next.js server exited before becoming ready");
+    try {
+      if ((await fetch(origin, { signal: AbortSignal.timeout(1000) })).ok) return;
+    } catch {
+      // Wait for the server to begin listening.
+    }
+    await delay(250);
+  }
+  throw new Error("Next.js server did not become ready");
+}
+
+async function stopNext(server) {
+  if (!server || server.exitCode !== null || server.signalCode !== null) return;
+  const exiting = new Promise((resolve) => server.once("exit", resolve));
+  server.kill("SIGTERM");
+  await Promise.race([exiting, delay(5000, undefined, { ref: false })]);
 }
 
 try {
@@ -55,38 +96,10 @@ try {
 
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  server = spawn(process.execPath, [nextCli, "start", "-p", String(port), "-H", "127.0.0.1"], {
-    cwd,
-    env: {
-      ...process.env,
-      DATABASE_URL: runtimeTestUrl.toString(),
-      BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
-      BETTER_AUTH_URL: origin,
-      AUTH_VERIFICATION_MODE: "off",
-      AUTH_RATE_LIMIT_ENABLED: "true",
-      AUTH_PROXY_SECRET: authProxySecret,
-      AUTH_IP_HASH_KEY: authIpHashKey,
-    },
-    stdio: "ignore",
-  });
+  server = startNext(port);
+  await waitForNext(server, origin);
 
-  let ready = false;
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    if (server.exitCode !== null) throw new Error("Next.js server exited before becoming ready");
-    try {
-      const response = await fetch(origin, { signal: AbortSignal.timeout(1000) });
-      if (response.ok) {
-        ready = true;
-        break;
-      }
-    } catch {
-      // Wait for the server to begin listening.
-    }
-    await delay(250);
-  }
-  if (!ready) throw new Error("Next.js server did not become ready");
-
-  async function api(path, { method = "GET", cookie, organizationId, body, requestOrigin = origin, proxySecret = authProxySecret, clientIp = "203.0.113.10", forwardedFor } = {}) {
+  async function api(path, { method = "GET", cookie, organizationId, body, targetOrigin = origin, requestOrigin = targetOrigin, proxySecret = authProxySecret, clientIp = "203.0.113.10", forwardedFor } = {}) {
     const headers = {};
     if (cookie) headers.cookie = cookie;
     if (organizationId) headers["x-organization-id"] = organizationId;
@@ -97,7 +110,7 @@ try {
       if (clientIp) headers["x-auth-client-ip"] = clientIp;
       if (forwardedFor) headers["x-forwarded-for"] = forwardedFor;
     }
-    return fetch(`${origin}${path}`, {
+    return fetch(`${targetOrigin}${path}`, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -138,8 +151,75 @@ try {
     expectStatus(response, 201, `${name} creation`);
     return (await response.json()).organization;
   }
-  const orgA = await createOrg(alice.cookie, "Tenant A");
+  const pilotIndex = await readFile(new URL("../ops/pilot-single-organization.sql", import.meta.url), "utf8");
+  await testDb.query(pilotIndex);
+  const pilotAttempts = await Promise.all(["Tenant A", "Tenant A retry"].map((name) => api("/api/v1/organizations", {
+    method: "POST", cookie: alice.cookie, body: { name, timeZone: "Europe/Rome" },
+  })));
+  pilotAttempts.sort((left, right) => left.status - right.status);
+  const [created, rejected] = pilotAttempts;
+  expectStatus(created, 201, "first pilot organization");
+  expectStatus(rejected, 409, "concurrent pilot organization rejected");
+  if ((await rejected.json()).code !== "pilot_organization_limit") throw new Error("Pilot organization error changed");
+  const orgA = (await created.json()).organization;
+  const pilotCounts = (await testDb.query(`SELECT
+    (SELECT count(*)::int FROM app.organizations) AS organizations,
+    (SELECT count(*)::int FROM app.memberships) AS memberships`)).rows[0];
+  if (pilotCounts.organizations !== 1 || pilotCounts.memberships !== 1) {
+    throw new Error("Pilot organization race left inconsistent data");
+  }
+  const pilotMember = await signUp("pilot-member");
+  expectStatus(await api("/api/v1/organizations/current/memberships", {
+    method: "POST", cookie: alice.cookie, organizationId: orgA.id,
+    body: { userId: pilotMember.id, role: "member" },
+  }), 201, "owner grants pilot membership");
+
+  const pilotPort = await freePort();
+  const pilotOrigin = `http://127.0.0.1:${pilotPort}`;
+  const pilotClientIp = "203.0.113.20";
+  pilotServer = startNext(pilotPort, { AUTH_SIGN_UP_ENABLED: "false" });
+  await waitForNext(pilotServer, pilotOrigin);
+  const signInPage = await fetch(`${pilotOrigin}/sign-in`, { signal: AbortSignal.timeout(10000) });
+  expectStatus(signInPage, 200, "pilot sign-in page");
+  const signInHtml = await signInPage.text();
+  if (signInHtml.includes(">Crea account</button>") || !signInHtml.includes("Le registrazioni sono chiuse")) {
+    throw new Error("Pilot sign-in did not show that registration is closed");
+  }
+  const outsideEmail = "outside-pilot@example.invalid";
+  const closedSignup = await api("/api/auth/sign-up/email", {
+    targetOrigin: pilotOrigin, method: "POST", clientIp: pilotClientIp,
+    body: { email: outsideEmail, password: randomBytes(24).toString("base64url"), name: "Outside" },
+  });
+  expectStatus(closedSignup, 400, "closed pilot signup");
+  if ((await closedSignup.json()).code !== "EMAIL_PASSWORD_SIGN_UP_DISABLED" || closedSignup.headers.getSetCookie().length) {
+    throw new Error("Closed pilot signup returned an unexpected result");
+  }
+  if ((await testDb.query('SELECT 1 FROM public."user" WHERE email = $1', [outsideEmail])).rowCount) {
+    throw new Error("Closed pilot signup created a user");
+  }
+  for (const { email, password } of [alice, pilotMember]) {
+    const pilotSignin = await api("/api/auth/sign-in/email", {
+      targetOrigin: pilotOrigin, method: "POST", clientIp: pilotClientIp,
+      body: { email, password },
+    });
+    expectStatus(pilotSignin, 200, "existing pilot user can sign in");
+    const pilotCookie = pilotSignin.headers.getSetCookie().map((part) => part.split(";", 1)[0]).join("; ");
+    expectStatus(await api("/api/v1/organizations/current", {
+      targetOrigin: pilotOrigin, cookie: pilotCookie, organizationId: orgA.id,
+    }), 200, "existing pilot user can access the organization");
+  }
+  await stopNext(pilotServer);
+  const pilotIpHash = createHmac("sha256", authIpHashKey).update(pilotClientIp).digest("hex");
+  await testDb.query("DELETE FROM app.auth_ip_limits WHERE ip_hash = $1", [pilotIpHash]);
+  await testDb.query("DROP INDEX app.pilot_single_organization");
+
   const orgB = await createOrg(bob.cookie, "Tenant B");
+  try {
+    await testDb.query(pilotIndex);
+    throw new Error("Pilot index accepted a database with two organizations");
+  } catch (error) {
+    if (error.code !== "23505") throw error;
+  }
 
   try {
     await testDb.query(
@@ -260,21 +340,8 @@ try {
 
   const unconfiguredPort = await freePort();
   const unconfiguredOrigin = `http://127.0.0.1:${unconfiguredPort}`;
-  misconfiguredServer = spawn(process.execPath, [nextCli, "start", "-p", String(unconfiguredPort), "-H", "127.0.0.1"], {
-    cwd,
-    env: { ...process.env, DATABASE_URL: runtimeTestUrl.toString(), BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), BETTER_AUTH_URL: unconfiguredOrigin, AUTH_VERIFICATION_MODE: "off",
-      AUTH_RATE_LIMIT_ENABLED: "true", AUTH_PROXY_SECRET: "", AUTH_IP_HASH_KEY: authIpHashKey },
-    stdio: "ignore",
-  });
-  let unconfiguredReady = false;
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    if (misconfiguredServer.exitCode !== null) throw new Error("Unconfigured Next server exited");
-    try {
-      if ((await fetch(unconfiguredOrigin, { signal: AbortSignal.timeout(1000) })).ok) { unconfiguredReady = true; break; }
-    } catch { /* Starting. */ }
-    await delay(250);
-  }
-  if (!unconfiguredReady) throw new Error("Unconfigured Next server did not start");
+  misconfiguredServer = startNext(unconfiguredPort, { AUTH_PROXY_SECRET: "" });
+  await waitForNext(misconfiguredServer, unconfiguredOrigin);
   const unconfigured = await fetch(`${unconfiguredOrigin}${authPath}`, {
     method: "POST", headers: { origin: unconfiguredOrigin, "content-type": "application/json" },
     body: JSON.stringify(badPassword),
@@ -282,16 +349,9 @@ try {
   expectStatus(unconfigured, 503, "missing auth guard configuration");
   if ((await unconfigured.json()).code !== "auth_ip_guard_unconfigured") throw new Error("Unconfigured auth guard error changed");
 
-  console.log("Identity HTTP integration: tenant/role/origin deny, revocation and trusted auth IP limits passed");
+  console.log("Identity HTTP integration: private pilot, tenant/role/origin deny, revocation and trusted auth IP limits passed");
 } finally {
-  if (misconfiguredServer && misconfiguredServer.exitCode === null) {
-    misconfiguredServer.kill("SIGTERM");
-    await Promise.race([new Promise((resolve) => misconfiguredServer.once("exit", resolve)), delay(5000)]);
-  }
-  if (server && server.exitCode === null) {
-    server.kill("SIGTERM");
-    await Promise.race([new Promise((resolve) => server.once("exit", resolve)), delay(5000)]);
-  }
+  await Promise.all([stopNext(pilotServer), stopNext(misconfiguredServer), stopNext(server)]);
   await testDb.end().catch(() => undefined);
   if (adminConnected) await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
   await admin.end().catch(() => undefined);

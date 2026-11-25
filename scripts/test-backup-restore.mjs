@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 
@@ -46,6 +46,7 @@ try {
     env: { ...process.env, DATABASE_URL: databaseUrl(adminUrl, sourceName) },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  await source.query(await readFile(new URL("../ops/pilot-single-organization.sql", import.meta.url), "utf8"));
   await source.query("INSERT INTO app.organizations (name, time_zone) VALUES ($1, 'Europe/Rome')", [marker]);
 
   const archive = run("docker", ["compose", "exec", "-T", "postgres", "pg_dump", "-U", "omnidesk", "-Fc", "-d", sourceName]);
@@ -69,8 +70,12 @@ try {
   const allowed = await runtimeTarget.query("SELECT name FROM app.organizations WHERE name = $1", [marker]);
   assert.equal(allowed.rows[0]?.name, marker);
   await assert.rejects(runtimeTarget.query("SELECT * FROM public.pgmigrations"), { code: "42501" });
+  await assert.rejects(
+    runtimeTarget.query("INSERT INTO app.organizations (name, time_zone) VALUES ($1, 'Europe/Rome')", [`Other ${marker}`]),
+    { code: "23505", constraint: "pilot_single_organization" },
+  );
 
-  console.log("Isolated PostgreSQL pg_dump/pg_restore: schema, tenant data and runtime grants passed");
+  console.log("Isolated PostgreSQL pg_dump/pg_restore: schema, tenant data, runtime grants and pilot limit passed");
 } finally {
   await runtimeTarget.end().catch(() => undefined);
   await target.end().catch(() => undefined);

@@ -20,9 +20,10 @@ function failureMessage(mode: "sign-in" | "sign-up", status: number, failure: Au
   return "Non è stato possibile creare l’account. Controlla i dati inseriti.";
 }
 
-export function SignInForm() {
+export function SignInForm({ allowSignUp }: { allowSignUp: boolean }) {
   const router = useRouter();
-  const [mode, setMode] = useState<"sign-in" | "sign-up">("sign-in");
+  const [selectedMode, setMode] = useState<"sign-in" | "sign-up">("sign-in");
+  const mode = allowSignUp ? selectedMode : "sign-in";
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -66,10 +67,10 @@ export function SignInForm() {
 
   return (
     <section className="auth-card" aria-labelledby="auth-title">
-      <div className="auth-mode" role="group" aria-label="Tipo di accesso">
+      {allowSignUp && <div className="auth-mode" role="group" aria-label="Tipo di accesso">
         <button type="button" className={mode === "sign-in" ? "auth-mode-active" : ""} aria-pressed={mode === "sign-in"} onClick={() => { setMode("sign-in"); setError(""); setNotice(""); }}>Accedi</button>
         <button type="button" className={mode === "sign-up" ? "auth-mode-active" : ""} aria-pressed={mode === "sign-up"} onClick={() => { setMode("sign-up"); setError(""); setNotice(""); }}>Crea account</button>
-      </div>
+      </div>}
       <h2 id="auth-title">{mode === "sign-in" ? "Bentornato" : "Inizia da qui"}</h2>
       <p className="muted">{mode === "sign-in" ? "Usa le credenziali del tuo account." : "Crea un account per configurare la prima organizzazione."}</p>
       <form onSubmit={submit} className="form-stack">
@@ -82,7 +83,9 @@ export function SignInForm() {
           {pending ? "Attendi…" : mode === "sign-in" ? "Accedi alla dashboard" : "Crea account"}
         </button>
       </form>
-      <p className="auth-note">Accesso in fase di sviluppo. La consegna email reale e gli inviti saranno verificati prima dell’uso pubblico.</p>
+      <p className="auth-note">{allowSignUp
+        ? "Accesso in fase di sviluppo. La consegna email reale e gli inviti saranno verificati prima dell’uso pubblico."
+        : "Le registrazioni sono chiuse. Per richiedere l’accesso, contatta chi gestisce l’organizzazione."}</p>
     </section>
   );
 }

@@ -40,7 +40,10 @@ export function CreateOrganizationForm() {
         body: JSON.stringify({ name: String(data.get("name") ?? ""), timeZone: String(data.get("timeZone") ?? "") }),
       });
       if (!response.ok) {
-        setError("Non è stato possibile creare l’organizzazione. Controlla i dati e riprova.");
+        const failure = await response.json().catch(() => null);
+        setError(failure?.code === "pilot_organization_limit"
+          ? "L’organizzazione del pilota esiste già. Chiedi al titolare di aggiungerti."
+          : "Non è stato possibile creare l’organizzazione. Controlla i dati e riprova.");
         return;
       }
       const result = await response.json();

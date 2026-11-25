@@ -4,6 +4,11 @@ import { getPool } from "./db";
 import { authIpGuardEnabled } from "./auth-ip-limit";
 import { verificationEmailConfig } from "./verification-email";
 
+export function signUpEnabled(): boolean {
+  const setting = process.env.AUTH_SIGN_UP_ENABLED;
+  return setting === undefined || setting === "true";
+}
+
 function createAuth() {
   const secret = process.env.BETTER_AUTH_SECRET;
   const baseURL = process.env.BETTER_AUTH_URL;
@@ -18,6 +23,7 @@ function createAuth() {
     disabledPaths: verification.resendViaSignInOnly ? ["/send-verification-email"] : undefined,
     emailAndPassword: {
       enabled: true,
+      disableSignUp: !signUpEnabled(),
       requireEmailVerification: verification.enabled,
       autoSignIn: !verification.enabled,
     },
