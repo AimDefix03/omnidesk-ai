@@ -1,6 +1,8 @@
 # Local validation: OMNIDESK_SITE_ADDRESS=:8080. For deployment set a real HTTPS hostname.
 # Caddy must receive client connections directly; no upstream CDN/proxy is trusted here.
 {
+	# start-caddy.sh supplies the selected profile at startup and reload.
+	{$OMNIDESK_CADDY_INGRESS_OPTIONS}
 	log {
 		format filter {
 			request>uri delete

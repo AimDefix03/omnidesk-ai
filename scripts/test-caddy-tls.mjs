@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -10,6 +11,7 @@ const name = `omnidesk-caddy-tls-${randomBytes(5).toString("hex")}`;
 const volume = `${name}-socket`;
 const origin = `${name}-origin`;
 const proxy = `${name}-proxy`;
+const loopbackProxy = `${name}-loopback`;
 const authSecret = randomBytes(32).toString("hex");
 const bookingSecret = randomBytes(32).toString("hex");
 const token = randomBytes(24).toString("hex");
@@ -74,6 +76,41 @@ const server = http.createServer((req, res) => {
 server.listen(socket, () => fs.chmodSync(socket, 0o600));
 `;
 
+const loopbackClientCode = `
+const https = require('node:https');
+const request = https.get({
+  hostname: '127.0.0.1', port: 8443, servername: 'localhost',
+  path: '/health', headers: { host: 'localhost:8443' },
+  ca: process.argv[1], rejectUnauthorized: true, timeout: 3000,
+}, (response) => {
+  if (response.statusCode !== 200 || !response.socket.authorized || response.headers['alt-svc']?.includes('h3=')) {
+    process.exitCode = 1;
+  }
+  response.resume();
+});
+request.on('timeout', () => request.destroy(new Error('Loopback HTTPS request timed out')));
+request.on('error', (error) => { console.error(error.message); process.exitCode = 1; });
+`;
+
+const expectClosedPortCode = `
+const net = require('node:net');
+const socket = net.connect({ host: process.argv[1], port: Number(process.argv[2]), timeout: 3000 });
+socket.on('connect', () => { socket.destroy(new Error('Unexpected open TCP listener')); });
+socket.on('timeout', () => socket.destroy(new Error('Expected a refused TCP connection')));
+socket.on('error', (error) => {
+  if (error.code !== 'ECONNREFUSED') { console.error(error.message); process.exitCode = 1; }
+});
+`;
+
+async function verifyLoopbackIngress(ca, bridgeIp) {
+  await docker("run", "--rm", "--network", `container:${loopbackProxy}`, "node:24-alpine", "node", "-e",
+    loopbackClientCode, "--", ca);
+  await docker("run", "--rm", "--network", `container:${loopbackProxy}`, "node:24-alpine", "node", "-e",
+    expectClosedPortCode, "127.0.0.1", "80");
+  await docker("run", "--rm", "node:24-alpine", "node", "-e", expectClosedPortCode, bridgeIp, "8443");
+  await docker("run", "--rm", "node:24-alpine", "node", "-e", expectClosedPortCode, bridgeIp, "80");
+}
+
 try {
   await docker("volume", "create", volume);
   await docker("run", "-d", "--name", origin, "-v", `${volume}:/run/omnidesk`,
@@ -126,8 +163,32 @@ try {
   const logs = await docker("logs", proxy);
   assert(!logs.includes(token) && !logs.includes(authSecret) && !logs.includes(bookingSecret),
     "HTTPS Caddy logs exposed a booking token or secret");
-  console.log("Caddy local HTTPS passed: verified certificate, HTTP redirect, TLS, trusted headers and redacted logs");
+
+  await docker("run", "-d", "--name", loopbackProxy, "--user", "0:0", "-v", `${volume}:/run/omnidesk`,
+    "-v", `${caddyfile}:/etc/caddy/Caddyfile:ro`,
+    "-v", `${startScript}:/etc/caddy/start-caddy.sh:ro`,
+    "-e", "OMNIDESK_SITE_ADDRESS=localhost:8443", "-e", "OMNIDESK_CADDY_INGRESS=loopback",
+    "-e", `AUTH_PROXY_SECRET=${authSecret}`, "-e", `PUBLIC_BOOKING_PROXY_SECRET=${bookingSecret}`,
+    "caddy:2.10.2-alpine", "/etc/caddy/start-caddy.sh");
+  assert.equal(await docker("port", loopbackProxy), "", "Loopback proxy exposed a host port");
+  const privateCa = await waitFor(async () => {
+    const pem = await docker("exec", loopbackProxy, "cat", "/data/caddy/pki/authorities/local/root.crt");
+    return pem.includes("BEGIN CERTIFICATE") ? pem : undefined;
+  }, "loopback proxy CA");
+  await waitFor(async () => {
+    await docker("run", "--rm", "--network", `container:${loopbackProxy}`, "node:24-alpine", "node", "-e",
+      loopbackClientCode, "--", privateCa);
+    return true;
+  }, "Caddy HTTPS on loopback");
+  const bridgeIp = await docker("inspect", "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}", loopbackProxy);
+  assert(isIP(bridgeIp), "Loopback proxy has no bridge address to verify");
+  await verifyLoopbackIngress(privateCa, bridgeIp);
+  await assert.rejects(docker("exec", "-e", "OMNIDESK_CADDY_INGRESS=invalid", loopbackProxy,
+    "/etc/caddy/start-caddy.sh", "--reload"), { code: 78 });
+  await docker("exec", loopbackProxy, "/etc/caddy/start-caddy.sh", "--reload");
+  await verifyLoopbackIngress(privateCa, bridgeIp);
+  console.log("Caddy HTTPS passed: verified certificates, default redirect, trusted headers, redacted logs and private loopback before and after reload");
 } finally {
-  await docker("rm", "-f", proxy, origin).catch(() => undefined);
+  await docker("rm", "-f", proxy, loopbackProxy, origin).catch(() => undefined);
   await docker("volume", "rm", volume).catch(() => undefined);
 }

@@ -24,9 +24,25 @@ case "$booking_secret" in
 esac
 [ "$auth_secret" != "$booking_secret" ] || fail "proxy secrets must differ"
 
-if [ "${1-}" = "--check" ] && [ "$#" -eq 1 ]; then
-  exit 0
-fi
-[ "$#" -eq 0 ] || fail "unexpected arguments"
+case "${OMNIDESK_CADDY_INGRESS-direct}" in
+  direct) OMNIDESK_CADDY_INGRESS_OPTIONS='' ;;
+  loopback)
+    [ "$site_address" = "localhost:8443" ] || fail "loopback ingress requires OMNIDESK_SITE_ADDRESS=localhost:8443"
+    OMNIDESK_CADDY_INGRESS_OPTIONS='default_bind 127.0.0.1
+    auto_https disable_redirects
+    skip_install_trust
+    servers {
+      protocols h1 h2
+    }'
+    ;;
+  *) fail "OMNIDESK_CADDY_INGRESS must be direct or loopback" ;;
+esac
+export OMNIDESK_CADDY_INGRESS_OPTIONS
 
-exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+case "$#:${1-}" in
+  0:) action=run ;;
+  1:--check) exit 0 ;;
+  1:--reload) action=reload ;;
+  *) fail "unexpected arguments" ;;
+esac
+exec caddy "$action" --config /etc/caddy/Caddyfile --adapter caddyfile

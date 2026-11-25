@@ -77,6 +77,9 @@ try {
   await checkPreflight({ ...validEnvironment, PUBLIC_BOOKING_PROXY_SECRET: authSecret }, false);
   await checkPreflight({ ...validEnvironment, OMNIDESK_SITE_ADDRESS: "" }, false);
   await checkPreflight({ ...validEnvironment, OMNIDESK_SITE_ADDRESS: "example.com\nrespond bad" }, false);
+  await checkPreflight({ ...validEnvironment, OMNIDESK_CADDY_INGRESS: "unknown" }, false);
+  await checkPreflight({ ...validEnvironment, OMNIDESK_CADDY_INGRESS: "loopback" }, false);
+  await checkPreflight({ ...validEnvironment, OMNIDESK_CADDY_INGRESS: "loopback", OMNIDESK_SITE_ADDRESS: "localhost:8443" }, true);
 
   await docker("volume", "create", volume);
   await docker("run", "-d", "--name", origin, "-v", `${volume}:/run/omnidesk`,
