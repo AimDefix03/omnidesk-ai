@@ -11,6 +11,9 @@ const expectedTablePrivileges = new Map([
   ["app.booking_monthly_history", "SELECT"],
   ["app.booking_monthly_pending", ""],
   ["app.booking_user_limits", "SELECT,INSERT,UPDATE,DELETE"],
+  ["app.inventory_movements", "SELECT"],
+  ["app.inventory_products", "SELECT"],
+  ["app.inventory_variants", "SELECT"],
   ["app.knowledge_documents", "SELECT,INSERT,UPDATE"],
   ["app.memberships", "SELECT,INSERT,UPDATE"],
   ["app.organizations", "SELECT,INSERT"],
@@ -35,6 +38,11 @@ const expectedColumnPrivileges = new Map([
     "UPDATE:status", "UPDATE:updated_at", "UPDATE:version",
   ]],
   ["app.booking_idempotency", ["UPDATE:appointment_id"]],
+  ["app.inventory_movements", [
+    "INSERT:actor_user_id", "INSERT:delta", "INSERT:operation_id", "INSERT:organization_id", "INSERT:quantity_after", "INSERT:variant_id",
+  ]],
+  ["app.inventory_products", ["INSERT:name", "INSERT:organization_id", "UPDATE:name"]],
+  ["app.inventory_variants", ["INSERT:name", "INSERT:organization_id", "INSERT:product_id", "INSERT:sku", "UPDATE:name", "UPDATE:quantity", "UPDATE:sku"]],
 ]);
 
 class PermissionError extends Error {}

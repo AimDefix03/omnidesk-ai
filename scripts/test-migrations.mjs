@@ -54,7 +54,8 @@ function verifyRuntime(expectedStatus, expectedMessage, url = runtimeTestUrl) {
 }
 
 try {
-  const migrationCount = (await readdir("db/migrations")).filter((name) => name.endsWith(".mjs")).length;
+  const migrationFiles = (await readdir("db/migrations")).filter((name) => name.endsWith(".mjs")).sort();
+  const migrationCount = migrationFiles.length;
   await admin.connect();
   adminConnected = true;
   await admin.query(`CREATE DATABASE "${databaseName}"`);
@@ -115,6 +116,11 @@ try {
     "UPDATE app.appointments SET customer_anonymized_at = CURRENT_TIMESTAMP WHERE false",
     "UPDATE app.appointments SET organization_id = organization_id WHERE false",
     "UPDATE app.booking_idempotency SET payload_hash = payload_hash WHERE false",
+    "INSERT INTO app.inventory_variants (organization_id, product_id, name, sku, quantity) SELECT gen_random_uuid(), gen_random_uuid(), 'Test', 'A', 999 WHERE false",
+    "UPDATE app.inventory_products SET organization_id = organization_id WHERE false",
+    "UPDATE app.inventory_variants SET product_id = product_id WHERE false",
+    "UPDATE app.inventory_movements SET quantity_after = quantity_after WHERE false",
+    "DELETE FROM app.inventory_movements WHERE false",
     "INSERT INTO app.booking_monthly_history (organization_id, month, status, booking_count) VALUES (gen_random_uuid(), DATE '2026-01-01', 'confirmed', 5)",
     "UPDATE app.booking_monthly_history SET booking_count = booking_count WHERE false",
     "DELETE FROM app.booking_monthly_history WHERE false"]) {
@@ -158,13 +164,15 @@ try {
   }
   await runtimeDb.end();
 
-  migrate("down", 1);
+  const columnGrantMigration = migrationFiles.indexOf("20261124000000_booking_column_grants.mjs");
+  assert(columnGrantMigration > 0, "Booking column grant migration is missing");
+  migrate("down", migrationCount - columnGrantMigration);
   const rolledBack = await testDb.query(`SELECT
     has_table_privilege('omnidesk_app', 'app.appointments', 'UPDATE') AS appointments,
     has_table_privilege('omnidesk_app', 'app.booking_idempotency', 'UPDATE') AS idempotency`);
   assert(rolledBack.rows[0].appointments && rolledBack.rows[0].idempotency,
     "Column grant rollback did not restore table-level UPDATE");
-  migrate("down", migrationCount - 1);
+  migrate("down", columnGrantMigration);
   const afterDown = await testDb.query(
     "SELECT to_regnamespace('app') IS NOT NULL AS schema_exists, to_regclass('public.user') IS NOT NULL AS auth_user_exists, (SELECT count(*)::int FROM public.pgmigrations) AS migration_count",
   );

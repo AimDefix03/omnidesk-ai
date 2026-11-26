@@ -11,11 +11,16 @@ export class ApiError extends Error {
 }
 
 export async function handleApi(
-  action: () => Promise<{ status?: number; body: unknown }>,
+  action: () => Promise<{ status?: number; body: unknown } | Response>,
 ): Promise<Response> {
   const requestId = randomUUID();
   try {
     const result = await action();
+    if (result instanceof Response) {
+      result.headers.set("cache-control", "no-store");
+      result.headers.set("x-request-id", requestId);
+      return result;
+    }
     return Response.json(result.body, {
       status: result.status ?? 200,
       headers: { "cache-control": "no-store", "x-request-id": requestId },

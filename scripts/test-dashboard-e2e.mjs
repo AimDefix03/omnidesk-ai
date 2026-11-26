@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -52,6 +52,173 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+async function verifyInventory({ page, memberPage, memberId, origin, organizationId, otherOrganizationId }) {
+  page.setDefaultTimeout(12_000);
+  const inventory = "/api/v1/inventory";
+  const dashboard = `${origin}/dashboard/inventory?org=${organizationId}`;
+  const request = (path, { session = page, org = organizationId, method = "GET", data, requestOrigin = origin } = {}) =>
+    session.request.fetch(origin + path, {
+      method, headers: { "x-organization-id": org, ...(method !== "GET" ? { origin: requestOrigin } : {}) }, data, timeout: 12_000,
+    });
+
+  await page.goto(`${origin}/dashboard?org=${organizationId}`);
+  await page.getByRole("link", { name: "Apri inventario", exact: true }).click();
+  await page.getByRole("heading", { name: "Inventario", exact: true }).waitFor();
+  await page.getByText("Nessun prodotto nel catalogo.").waitFor();
+  const productName = '=Prodotto, "demo"';
+  await page.getByLabel("Nome prodotto").fill(productName);
+  const created = page.waitForResponse((item) => item.url().endsWith("/inventory/products") && item.request().method() === "POST");
+  await page.getByRole("button", { name: "Aggiungi prodotto" }).click();
+  const productResponse = await created;
+  assert(productResponse.status() === 201, "Inventory product creation failed");
+  await page.getByRole("link", { name: productName }).click();
+  await page.getByRole("heading", { name: productName }).waitFor();
+  const listing = await request(inventory + "/products");
+  const { products: [product] } = await listing.json();
+  assert(listing.ok() && product?.name === productName, "Created product was absent from the inventory list");
+  const productPath = `${inventory}/products/${product.id}`;
+  await page.getByLabel("Nome variante").fill("Standard");
+  await page.getByLabel("SKU", { exact: true }).fill("mix-7");
+  const variantCreated = page.waitForResponse((item) => item.url().endsWith("/variants") && item.request().method() === "POST");
+  await page.getByRole("button", { name: "Aggiungi variante" }).click();
+  const variantResponse = await variantCreated;
+  assert(variantResponse.status() === 201, "Inventory variant creation failed");
+  await page.getByText("0 in giacenza", { exact: true }).waitFor();
+  const detail = await request(productPath);
+  const { variants: [variant] } = await detail.json();
+  assert(detail.ok() && variant?.sku === "MIX-7" && variant.quantity === 0, "Variant was not normalized or initialized to zero");
+
+  const variantPath = `${inventory}/variants/${variant.id}`;
+  const movementPath = variantPath + "/movements";
+  let browserOperationId;
+  await page.route(origin + movementPath, async (route) => {
+    browserOperationId = route.request().postDataJSON().operationId;
+    const response = await route.fetch();
+    assert(response.ok(), "Database rejected first stock adjustment");
+    await route.abort("failed");
+  }, { times: 1 });
+  await page.getByText("Registra carico o scarico", { exact: true }).click();
+  await page.getByLabel("Variazione per Standard").fill("5");
+  await page.getByRole("button", { name: "Registra movimento" }).click();
+  await page.getByText("Connessione interrotta. Riprova la stessa variazione.", { exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole("heading", { name: productName }).waitFor();
+  const movementInput = page.getByLabel("Variazione per Standard");
+  if (!await movementInput.isVisible()) await page.getByText("Registra carico o scarico", { exact: true }).click();
+  const retryButton = page.getByRole("button", { name: "Riprova la stessa variazione" });
+  await retryButton.waitFor();
+  assert(await movementInput.inputValue() === "5" && !await movementInput.isEditable(), "Stock retry was not restored with its original delta");
+
+  await page.route(origin + movementPath, (route) => route.fulfill({
+    status: 429, json: { code: "app_user_rate_limited" },
+  }), { times: 1 });
+  await retryButton.click();
+  await page.getByText("Conferma non ricevuta. Riprova la stessa variazione.", { exact: true }).waitFor();
+  const retry = page.waitForRequest((item) => item.url() === origin + movementPath && item.method() === "POST");
+  await retryButton.click();
+  assert((await retry).postDataJSON().operationId === browserOperationId, "Retry sent a new movement ID");
+  await page.getByText("Movimento registrato.", { exact: true }).waitFor();
+  await page.getByText("5 in giacenza", { exact: true }).waitFor();
+  assert(await movementInput.isEditable() && await movementInput.inputValue() === "", "Successful replay did not clear the pending movement");
+  await assertAccessible(page, "inventory stock mobile");
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "Mobile inventory has horizontal overflow");
+
+  const first = { delta: -4, operationId: randomUUID() };
+  const second = { delta: -4, operationId: randomUUID() };
+  const move = (data) => request(movementPath, { method: "POST", data });
+  const results = await Promise.all([move(first), move(second)]);
+  assert(results.map((item) => item.status()).sort().join(",") === "200,409", "Concurrent stock changes were not serialized");
+  const accepted = results[0].ok() ? first : second;
+  assert((await (await move(accepted)).json()).movement.quantityAfter === 1, "Stock retry did not return the committed result");
+  const conflict = await move({ ...accepted, delta: -3 });
+  assert(conflict.status() === 409 && (await conflict.json()).code === "inventory_operation_conflict", "Stock ID could be reused with another payload");
+  const overCapacity = await move({ delta: 1_000_000_000, operationId: randomUUID() });
+  assert(overCapacity.status() === 409 && (await overCapacity.json()).code === "inventory_quantity_out_of_range",
+    "Stock accepted an adjustment above the maximum quantity");
+  assert((await move({ delta: 0.5, operationId: randomUUID() })).status() === 422, "Stock accepted a fractional adjustment");
+  const stored = await testDb.query(
+    "SELECT quantity_after FROM app.inventory_movements WHERE organization_id = $1 AND variant_id = $2 ORDER BY quantity_after",
+    [organizationId, variant.id],
+  );
+  assert(stored.rows.map((entry) => entry.quantity_after).join(",") === "1,5", "Retry or rejected movement wrote an additional event");
+
+  const update = (path, data, options = {}) => request(path, { method: "PATCH", data, ...options });
+  const addVariant = (name, sku) => request(productPath + "/variants", { method: "POST", data: { name, sku } });
+  assert((await addVariant("Duplicata", "mix-7")).status() === 409, "Duplicate SKU accepted");
+  assert((await addVariant("Invalida", "×")).status() === 422, "Malformed SKU was accepted");
+  assert((await update(variantPath, { name: "Standard", sku: "Mix-7" })).ok(), "Variant edit failed");
+  assert((await update(productPath, { name: productName })).ok(), "Product edit failed");
+  assert((await update(productPath, { name: "CSRF" }, { requestOrigin: "https://elsewhere.example.invalid" })).status() === 403,
+    "Cross-origin inventory change allowed");
+
+  const exportPath = inventory + "/export?org=" + organizationId;
+  assert((await request(productPath, { session: memberPage })).status() === 404, "Nonmember read the inventory");
+  assert((await request(productPath, { session: memberPage, org: otherOrganizationId })).status() === 404, "Foreign inventory resource was readable");
+  assert((await update(variantPath, { name: "Foreign", sku: "WRONG" }, { session: memberPage, org: otherOrganizationId })).status() === 404,
+    "Foreign inventory variant was editable");
+  assert((await request(movementPath, { session: memberPage, org: otherOrganizationId, method: "POST", data: { ...first, delta: 1 } })).status() === 404,
+    "Foreign inventory variant accepted a movement");
+
+  const otherProduct = await request(inventory + "/products", {
+    session: memberPage, org: otherOrganizationId, method: "POST", data: { name: "Other inventory only" },
+  });
+  assert(otherProduct.status() === 201, "Second inventory could not create its own product");
+  const otherProductId = (await otherProduct.json()).product.id;
+  try {
+    await testDb.query("INSERT INTO app.inventory_variants (organization_id, product_id, name, sku) VALUES ($1, $2, 'Foreign', 'FOREIGN-SQL')",
+      [organizationId, otherProductId]);
+    assert(false, "The composite inventory FK accepted a product from another organization");
+  } catch (error) {
+    if (error.code !== "23503") throw error;
+  }
+  for (const sku of ["MIX-7", "ONLY-OTHER"]) {
+    const otherVariant = await request(`${inventory}/products/${otherProductId}/variants`, {
+      session: memberPage, org: otherOrganizationId, method: "POST", data: { name: "Altra", sku },
+    });
+    assert(otherVariant.status() === 201, "Variant SKU was not unique only within its organization");
+  }
+
+  const membership = await page.request.post(origin + "/api/v1/organizations/current/memberships", {
+    headers: { origin, "x-organization-id": organizationId }, data: { userId: memberId, role: "member" },
+  });
+  assert(membership.status() === 201, "Inventory member setup failed");
+  assert((await request(productPath, { session: memberPage })).ok(), "Member inventory read failed");
+  assert((await request(exportPath, { session: memberPage })).status() === 403, "Member downloaded CSV");
+  assert((await update(productPath, { name: "Member write" }, { session: memberPage })).status() === 403, "Member wrote inventory");
+  assert((await request(movementPath, { session: memberPage, method: "POST", data: { ...first, delta: 1 } })).status() === 403,
+    "Member adjusted stock");
+  await memberPage.goto(dashboard + "&product=" + product.id);
+  await memberPage.getByText("1 in giacenza", { exact: true }).waitFor();
+  assert(await memberPage.getByRole("button", { name: "Aggiungi variante" }).count() === 0, "Member saw inventory edit controls");
+  await testDb.query("UPDATE app.memberships SET role = 'admin' WHERE organization_id = $1 AND user_id = $2", [organizationId, memberId]);
+  assert((await request(exportPath, { session: memberPage })).ok(), "Inventory admin could not export");
+  assert((await update(variantPath, { name: "Standard", sku: "Mix-7" }, { session: memberPage })).ok(), "Inventory admin could not edit");
+  const actorConflict = await request(movementPath, { session: memberPage, method: "POST", data: accepted });
+  assert(actorConflict.status() === 409 && (await actorConflict.json()).code === "inventory_operation_conflict",
+    "A second authorized user could retrieve another user's movement receipt");
+
+  await page.goto(dashboard);
+  const download = page.waitForEvent("download", { timeout: 12_000 });
+  await page.getByRole("link", { name: "Scarica CSV" }).click();
+  assert((await download).suggestedFilename() === "inventario.csv", "Browser did not download the inventory CSV");
+  const exportResponse = await request(exportPath);
+  const csv = await exportResponse.text();
+  assert(exportResponse.ok() && exportResponse.headers()["cache-control"] === "no-store" &&
+    csv.includes(`"'=Prodotto, ""demo""","Standard","MIX-7",1`) && !csv.includes("Other inventory only"), "CSV escaped data incorrectly or crossed tenants");
+
+  const callsBefore = providerCalls;
+  const ask = (question) => request("/api/v1/ai/chat", { method: "POST", data: { question } });
+  const available = await ask("Giacenza MIX-7?");
+  assert(available.ok() && (await available.json()).answer.includes("1 unità in giacenza"), "Inventory tool did not read the current stock");
+  const isolated = await ask("Giacenza ONLY-OTHER?");
+  assert(isolated.ok() && (await isolated.json()).answer.startsWith("Non trovo"), "Inventory tool read a foreign SKU");
+  const unmentioned = await ask("Giacenza senza codice");
+  assert(unmentioned.ok() && (await unmentioned.json()).answer.includes("indica lo SKU esatto"), "Inventory tool accepted a SKU invented by the provider");
+  const wrongScope = await ask("Giacenza MIX-7 con selettore");
+  assert(wrongScope.status() === 502 && (await wrongScope.json()).code === "ai_invalid_tool_call", "Inventory tool accepted extra scope parameters");
+  assert(providerCalls - callsBefore === 4, "Inventory tool sent database results back to the provider");
+}
+
 try {
   await admin.connect();
   adminConnected = true;
@@ -75,9 +242,14 @@ try {
     const question = input.input.find((item) => item.role === "user")?.content;
     const clarify = question === "Vorrei prenotare";
     const help = question === "Tema senza risposta";
+    const inventory = question?.startsWith("Giacenza ");
+    const name = inventory ? "lookup_inventory_stock" : clarify ? "clarify_booking_request" : help ? "lookup_business_info" : "find_available_slots";
+    const args = inventory ? { sku: question.includes("ONLY-OTHER") ? "ONLY-OTHER" : "MIX-7" } :
+      clarify || help ? {} : { serviceName: "Taglio prova", day: chatDay };
+    if (inventory && question.includes("selettore")) args.organizationId = randomUUID();
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ output: [{ type: "function_call", name: clarify ? "clarify_booking_request" : help ? "lookup_business_info" : "find_available_slots", call_id: "dashboard_call",
-      arguments: clarify || help ? "{}" : JSON.stringify({ serviceName: "Taglio prova", day: chatDay }) }], usage: { input_tokens: 10, output_tokens: 5 } }));
+    response.end(JSON.stringify({ output: [{ type: "function_call", name, call_id: "dashboard_call",
+      arguments: JSON.stringify(args) }], usage: { input_tokens: 10, output_tokens: 5 } }));
   });
   await new Promise((resolve) => provider.listen(providerPort, "127.0.0.1", resolve));
 
@@ -170,6 +342,7 @@ try {
   await freshPage.getByRole("button", { name: "Crea account", exact: true }).last().click();
   const signUpResult = await freshSignUpResponse;
   assert(signUpResult.ok(), `Fresh account sign-up failed: HTTP ${signUpResult.status()} ${await signUpResult.text()}`);
+  const freshUserId = (await signUpResult.json()).user.id;
   await freshPage.waitForURL(`${origin}/dashboard`);
   await freshPage.getByRole("heading", { name: "Nessuna organizzazione ancora" }).waitFor();
   assert(await freshPage.getByRole("heading", { name: "Nessuna organizzazione ancora" }).isVisible(), "Empty state missing");
@@ -342,6 +515,9 @@ try {
   assert(freshResponse.status() === 404, `Revoked public link still served: HTTP ${freshResponse.status()}`);
   await publicContext.close();
 
+  await verifyInventory({ page, memberPage: freshPage, memberId: freshUserId, origin,
+    organizationId: secondOrg.id, otherOrganizationId: otherOrg.id });
+
   await page.goto(`${origin}/dashboard?org=${otherOrg.id}`);
   await page.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();
   assert(await page.getByRole("heading", { name: "Non troviamo questo workspace." }).isVisible(), "Cross-tenant dashboard was not denied");
@@ -351,7 +527,7 @@ try {
   await page.goto(`${origin}/dashboard`);
   await page.waitForURL(`${origin}/sign-in`);
 
-  console.log("Dashboard e2e: login, tenant switch/deny, empty state, logout, mobile and axe passed");
+  console.log("Dashboard e2e: login, tenant switch/deny, booking, inventory, logout, mobile and axe passed");
 } finally {
   await browser?.close().catch(() => undefined);
   if (provider) await new Promise((resolve) => provider.close(resolve));

@@ -152,6 +152,14 @@ h3 { font-size: 1.1rem; line-height: 1.35; }
 .catalog-form .button { justify-self: start; }
 .catalog-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .catalog-fields-four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.inventory-heading, .inventory-variant, .inventory-list { overflow-wrap: anywhere; }
+.inventory-heading { flex-wrap: wrap; }
+.inventory-form .button { justify-self: start; }
+.inventory-details { margin-top: .75rem; }
+.inventory-details summary { cursor: pointer; font-weight: 700; min-height: 1.6rem; }
+.inventory-variants { display: grid; gap: 1rem; list-style: none; padding: 0; margin: 1.2rem 0; }
+.inventory-variant { min-width: 0; border-bottom: 1px solid var(--border); padding-bottom: 1rem; }
+.inventory-pagination { margin-top: 1rem; }
 .catalog-form select { width: 100%; min-height: 2.75rem; padding: .65rem .8rem; border: 1px solid #a8b7cc; border-radius: .58rem; background: #fff; color: var(--text); }
 .staff-schedule { padding-top: 1.5rem; margin-top: 1.5rem; border-top: 1px solid var(--border); }
 .staff-schedule h3 { margin-bottom: .5rem; }

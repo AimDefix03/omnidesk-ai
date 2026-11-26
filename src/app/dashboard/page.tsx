@@ -46,6 +46,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
           {actor && <Link className="sidebar-link" href={`/dashboard/knowledge?org=${actor.organizationId}`}>Informazioni</Link>}
           {actor && <Link className="sidebar-link" href={`/dashboard/ai?org=${actor.organizationId}`}>Assistente AI</Link>}
           {actor && <Link className="sidebar-link" href={`/dashboard/booking?org=${actor.organizationId}`}>Servizi e orari</Link>}
+          {actor && <Link className="sidebar-link" href={`/dashboard/inventory?org=${actor.organizationId}`}>Inventario</Link>}
         </nav>
         <div className="sidebar-footer">Booking · Fase 4</div>
       </aside>
@@ -95,6 +96,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
                 <div className="section-heading"><h2 id="modules-title">Moduli</h2><p>Catalogo operativo e assistente informativo.</p></div>
                 <div className="module-grid">
                   <article className="module-card"><span className="module-status">Disponibile</span><h3>Booking</h3><p>Configura il catalogo, cerca slot e conferma appuntamenti nel database dalla dashboard.</p><Link className="button button-secondary module-action" href={`/dashboard/booking?org=${actor.organizationId}`}>Apri il catalogo</Link></article>
+                  <article className="module-card"><h3>Inventario</h3><p>Consulta prodotti, SKU e giacenze.</p><Link className="button button-secondary module-action" href={`/dashboard/inventory?org=${actor.organizationId}`}>Apri inventario</Link></article>
                   <article className="module-card"><span className="module-status">Disponibile</span><h3>Informazioni aziendali</h3><p>Crea bozze e pubblica solo contenuti verificati per questa organizzazione.</p><Link className="button button-secondary module-action" href={`/dashboard/knowledge?org=${actor.organizationId}`}>Apri le fonti</Link></article>
                   <article className="module-card"><span className="module-status">Anteprima</span><h3>Assistente AI</h3><p>Risposte basate sulle fonti pubblicate e disponibilità; i responsabili possono confermare uno slot.</p><Link className="button button-secondary module-action" href={`/dashboard/ai?org=${actor.organizationId}`}>Prova l’assistente</Link></article>
                   {openHelpCount !== null && <article className="module-card"><span className="module-status">Supporto interno</span><h3>Richieste di supporto</h3><p>{openHelpCount === 0 ? "Nessuna richiesta aperta." : `${openHelpCount} ${openHelpCount === 1 ? "richiesta aperta" : "richieste aperte"}.`}</p><Link className="button button-secondary module-action" href={`/dashboard/ai/help?org=${actor.organizationId}`}>Apri le richieste</Link></article>}

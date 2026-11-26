@@ -80,12 +80,13 @@ export async function createResponse(input: Record<string, unknown>): Promise<Pr
 
 type ReadCall =
   | { callId: string; name: "lookup_business_info" | "list_services" | "clarify_booking_request"; args: Record<string, never> }
-  | { callId: string; name: "find_available_slots"; args: { serviceName: string; day: string } };
+  | { callId: string; name: "find_available_slots"; args: { serviceName: string; day: string } }
+  | { callId: string; name: "lookup_inventory_stock"; args: { sku: string } };
 
 export function oneReadCall(response: ProviderResponse): ReadCall {
   const calls = response.output?.filter((item) => item.type === "function_call") ?? [];
   if (calls.length !== 1 || response.output?.some((item) => item.type === "message") ||
-    !["lookup_business_info", "list_services", "find_available_slots", "clarify_booking_request"].includes(calls[0].name ?? "") ||
+    !["lookup_business_info", "list_services", "find_available_slots", "clarify_booking_request", "lookup_inventory_stock"].includes(calls[0].name ?? "") ||
     typeof calls[0].call_id !== "string" || !calls[0].call_id || calls[0].call_id.length > 200 ||
     typeof calls[0].arguments !== "string" || calls[0].arguments.length > 2000) {
     throw new ApiError(502, "ai_invalid_tool_call", "AI provider did not request an allowed read tool");
@@ -93,6 +94,11 @@ export function oneReadCall(response: ProviderResponse): ReadCall {
   try {
     const args = JSON.parse(calls[0].arguments ?? "{}");
     if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("invalid arguments");
+    if (calls[0].name === "lookup_inventory_stock") {
+      if (Object.keys(args).join(",") !== "sku" || typeof args.sku !== "string" ||
+        !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(args.sku)) throw new Error("invalid arguments");
+      return { callId: calls[0].call_id, name: "lookup_inventory_stock", args: { sku: args.sku.toUpperCase() } };
+    }
     if (calls[0].name === "find_available_slots") {
       if (Object.keys(args).sort().join(",") !== "day,serviceName" || typeof args.serviceName !== "string" ||
         !args.serviceName.trim() || args.serviceName.length > 120 || typeof args.day !== "string" ||

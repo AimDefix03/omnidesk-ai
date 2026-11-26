@@ -65,7 +65,7 @@ try {
     const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     expect(request.url === "/v1/responses", "Unexpected provider path");
     expect(input.store === false && input.model === "gpt-6-luna", "Provider bounds missing");
-    expect(input.tools?.map((tool) => tool.name).join(",") === "lookup_business_info,list_services,find_available_slots,clarify_booking_request", "Unexpected tool allowlist");
+    expect(input.tools?.map((tool) => tool.name).join(",") === "lookup_business_info,list_services,find_available_slots,clarify_booking_request,lookup_inventory_stock", "Unexpected tool allowlist");
     let result;
     if (input.tool_choice === "required") {
       const question = input.input.find((item) => item.role === "user")?.content;
