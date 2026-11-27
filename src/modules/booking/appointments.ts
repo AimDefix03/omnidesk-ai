@@ -44,9 +44,18 @@ export async function createAppointment(actor: ActorContext, input: ReturnType<t
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    // Serialize appointment creation and module configuration on the same row.
+    const active = await client.query(
+      "SELECT id FROM app.organizations WHERE id = $1 AND 'booking' = ANY(enabled_modules) FOR SHARE",
+      [actor.organizationId],
+    );
+    if (!active.rowCount) {
+      if (publicTokenHash) throw new ApiError(404, "booking_link_not_found", "Booking link not found");
+      throw new ApiError(403, "workspace_module_disabled", "This workspace module is disabled");
+    }
     let publicLinkId: string | null = null;
     const membership = await client.query<{ role: string }>(
-      "SELECT role FROM app.memberships WHERE organization_id = $1 AND user_id = $2 FOR SHARE",
+      "SELECT role FROM app.memberships WHERE organization_id = $1 AND user_id = $2 AND revoked_at IS NULL FOR SHARE",
       [actor.organizationId, actor.userId],
     );
     if (!membership.rows[0] || !["owner", "admin"].includes(membership.rows[0].role)) throw new ApiError(403, "forbidden", "Insufficient permissions");
@@ -140,7 +149,7 @@ export async function listUpcomingAppointments(actor: ActorContext) {
   requireRole(actor, ["owner", "admin"]);
   const result = await getPool().query<AppointmentRow>(
     `SELECT a.id, a.service_id, a.staff_id, a.starts_at, a.ends_at, a.customer_name, a.customer_contact, a.status, a.version
-       FROM app.appointments a JOIN app.memberships m ON m.organization_id = a.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+       FROM app.appointments a JOIN app.memberships m ON m.organization_id = a.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
       WHERE a.organization_id = $1 AND a.starts_at >= CURRENT_TIMESTAMP - INTERVAL '1 day'
       ORDER BY a.starts_at, a.id LIMIT 200`,
     [actor.organizationId, actor.userId],

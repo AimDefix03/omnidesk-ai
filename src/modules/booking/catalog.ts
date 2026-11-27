@@ -44,7 +44,7 @@ export function parseHour(input: Record<string, unknown>) {
 
 export async function listCatalog(actor: ActorContext) {
   const params = [actor.organizationId, actor.userId];
-  const access = `EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = $1 AND m.user_id = $2)`;
+  const access = `EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL)`;
   const [services, staff, assignments, hours] = await Promise.all([
     getPool().query<ServiceRow>(`SELECT id, name, duration_minutes, price_cents, active FROM app.services WHERE organization_id = $1 AND ${access} ORDER BY name, id`, params),
     getPool().query<StaffRow>(`SELECT id, display_name, active FROM app.staff WHERE organization_id = $1 AND ${access} ORDER BY display_name, id`, params),
@@ -63,7 +63,7 @@ export async function listActiveServices(actor: ActorContext) {
   const result = await getPool().query<ServiceRow>(
     `SELECT id, name, duration_minutes, price_cents, active FROM app.services v
       WHERE v.organization_id = $1 AND v.active
-        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = v.organization_id AND m.user_id = $2)
+        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = v.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL)
       ORDER BY v.name, v.id LIMIT 13`,
     [actor.organizationId, actor.userId],
   );
@@ -78,7 +78,7 @@ export async function findActiveServiceByName(actor: ActorContext, name: string)
   const result = await getPool().query<Pick<ServiceRow, "id" | "name">>(
     `SELECT v.id, v.name FROM app.services v
       WHERE v.organization_id = $1 AND v.active AND lower(v.name) = lower($3)
-        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = v.organization_id AND m.user_id = $2)
+        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = v.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL)
       ORDER BY v.id LIMIT 2`,
     [actor.organizationId, actor.userId, name],
   );
@@ -90,7 +90,7 @@ export async function createService(actor: ActorContext, input: ReturnType<typeo
   const result = await getPool().query<ServiceRow>(
     `INSERT INTO app.services (organization_id, name, duration_minutes, price_cents, created_by_user_id)
      SELECT $1, $3, $4, $5, m.user_id FROM app.memberships m
-      WHERE m.organization_id = $1 AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+      WHERE m.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
      RETURNING id, name, duration_minutes, price_cents, active`,
     [actor.organizationId, actor.userId, input.name, input.durationMinutes, input.priceCents],
   );
@@ -104,7 +104,7 @@ export async function createStaff(actor: ActorContext, input: ReturnType<typeof 
   const result = await getPool().query<StaffRow>(
     `INSERT INTO app.staff (organization_id, display_name, created_by_user_id)
      SELECT $1, $3, m.user_id FROM app.memberships m
-      WHERE m.organization_id = $1 AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+      WHERE m.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
      RETURNING id, display_name, active`,
     [actor.organizationId, actor.userId, input.displayName],
   );
@@ -121,7 +121,7 @@ export async function assignService(actor: ActorContext, staffId: string, servic
     `INSERT INTO app.staff_services (organization_id, staff_id, service_id)
      SELECT $1, s.id, v.id FROM app.staff s
        JOIN app.services v ON v.organization_id = s.organization_id AND v.id = $4 AND v.active
-       JOIN app.memberships m ON m.organization_id = s.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+       JOIN app.memberships m ON m.organization_id = s.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
       WHERE s.organization_id = $1 AND s.id = $3 AND s.active
      ON CONFLICT DO NOTHING RETURNING staff_id, service_id`,
     [actor.organizationId, actor.userId, staffId, serviceId],
@@ -137,7 +137,7 @@ export async function addWeeklyHours(actor: ActorContext, staffId: string, input
     const result = await getPool().query<HourRow>(
       `INSERT INTO app.weekly_hours (organization_id, staff_id, weekday, start_minute, end_minute)
        SELECT $1, s.id, $4, $5, $6 FROM app.staff s
-         JOIN app.memberships m ON m.organization_id = s.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+         JOIN app.memberships m ON m.organization_id = s.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
         WHERE s.organization_id = $1 AND s.id = $3 AND s.active
        RETURNING id, staff_id, weekday, start_minute, end_minute`,
       [actor.organizationId, actor.userId, staffId, input.weekday, input.startMinute, input.endMinute],
@@ -161,7 +161,7 @@ export async function removeWeeklyHours(actor: ActorContext, staffId: string, ho
     const staff = await client.query<{ time_zone: string }>(
       `SELECT o.time_zone FROM app.staff s
          JOIN app.organizations o ON o.id = s.organization_id
-         JOIN app.memberships m ON m.organization_id = s.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+         JOIN app.memberships m ON m.organization_id = s.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
         WHERE s.organization_id = $1 AND s.id = $3 FOR UPDATE OF s`,
       [actor.organizationId, actor.userId, staffId],
     );

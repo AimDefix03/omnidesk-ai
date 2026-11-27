@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 
 export function GET(request: Request) {
   return handleApi(async () => {
-    const actor = await resolveActor(request);
+    const actor = await resolveActor(request, "knowledge");
     return { body: { documents: await listDocuments(actor) } };
   });
 }
@@ -15,7 +15,7 @@ export function GET(request: Request) {
 export function POST(request: Request) {
   return handleApi(async () => {
     assertSameOrigin(request);
-    const actor = await resolveActor(request);
+    const actor = await resolveActor(request, "knowledge");
     requireRole(actor, ["owner", "admin"]);
     await limitAppWrite(actor.userId);
     const input = parseDocument(await readJsonObject(request, ["title", "body"]));

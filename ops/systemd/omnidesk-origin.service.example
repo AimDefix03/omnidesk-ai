@@ -13,6 +13,7 @@ WorkingDirectory=/opt/omnidesk/current
 EnvironmentFile=/etc/omnidesk/origin.env
 RuntimeDirectory=omnidesk
 RuntimeDirectoryMode=0750
+ExecStartPre=/usr/bin/node /opt/omnidesk/current/scripts/check-db-runtime.mjs --dedicated
 ExecStart=/usr/bin/env OMNIDESK_ORIGIN_SOCKET=/run/omnidesk/origin.sock OMNIDESK_ORIGIN_SOCKET_MODE=0660 /usr/bin/node /opt/omnidesk/current/scripts/local-origin.mjs
 Restart=on-failure
 RestartSec=3s

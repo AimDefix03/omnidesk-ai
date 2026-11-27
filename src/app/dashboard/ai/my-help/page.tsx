@@ -11,7 +11,7 @@ import { helpReasonLabels } from "../support-reasons";
 export const metadata = { title: "Le mie richieste · OmniDesk AI" };
 
 export default async function MyHelpPage({ searchParams }: { searchParams: Promise<{ org?: string | string[]; before?: string | string[] }> }) {
-  const { actor, userName } = await loadWorkspace(searchParams);
+  const { actor, userName } = await loadWorkspace(searchParams, "assistant");
   const { before } = await searchParams;
   if (before !== undefined && typeof before !== "string") notFound();
   let page;

@@ -28,7 +28,7 @@ export async function addClosure(actor: ActorContext, input: ReturnType<typeof p
   try {
     await client.query("BEGIN");
     const member = await client.query<{ role: string }>(
-      "SELECT role FROM app.memberships WHERE organization_id = $1 AND user_id = $2 FOR SHARE",
+      "SELECT role FROM app.memberships WHERE organization_id = $1 AND user_id = $2 AND revoked_at IS NULL FOR SHARE",
       [actor.organizationId, actor.userId],
     );
     if (!member.rows[0] || !["owner", "admin"].includes(member.rows[0].role)) throw new ApiError(403, "forbidden", "Insufficient permissions");
@@ -63,7 +63,7 @@ export async function listClosures(actor: ActorContext) {
   requireRole(actor, ["owner", "admin"]);
   const result = await getPool().query<ClosureRow>(
     `SELECT c.id, c.staff_id, c.starts_at, c.ends_at, c.reason FROM app.staff_closures c
-       JOIN app.memberships m ON m.organization_id = c.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+       JOIN app.memberships m ON m.organization_id = c.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
       WHERE c.organization_id = $1 AND c.ends_at > CURRENT_TIMESTAMP
       ORDER BY c.starts_at, c.id LIMIT 200`,
     [actor.organizationId, actor.userId],
@@ -77,7 +77,7 @@ export async function removeClosure(actor: ActorContext, id: string) {
   const result = await getPool().query(
     `DELETE FROM app.staff_closures c USING app.memberships m
       WHERE c.organization_id = $1 AND c.id = $3
-        AND m.organization_id = $1 AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+        AND m.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
       RETURNING c.id`,
     [actor.organizationId, actor.userId, id],
   );

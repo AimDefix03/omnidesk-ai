@@ -4,7 +4,7 @@ import { exportInventory } from "@/modules/inventory/export";
 
 export function GET(request: Request) {
   return handleApi(async () => {
-    const actor = await resolveActorForUser(await authenticatedUserId(request), new URL(request.url).searchParams.get("org"));
+    const actor = await resolveActorForUser(await authenticatedUserId(request), new URL(request.url).searchParams.get("org"), "inventory");
     const csv = await exportInventory(actor);
     return new Response(csv, {
       headers: {

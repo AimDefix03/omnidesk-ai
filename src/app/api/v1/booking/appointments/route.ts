@@ -6,13 +6,13 @@ import { assertSameOrigin, handleApi, readJsonObject } from "@/modules/identity/
 export const runtime = "nodejs";
 
 export function GET(request: Request) {
-  return handleApi(async () => ({ body: { appointments: await listUpcomingAppointments(await resolveActor(request)) } }));
+  return handleApi(async () => ({ body: { appointments: await listUpcomingAppointments(await resolveActor(request, "booking")) } }));
 }
 
 export function POST(request: Request) {
   return handleApi(async () => {
     assertSameOrigin(request);
-    const actor = await resolveActor(request);
+    const actor = await resolveActor(request, "booking");
     await limitBookingMutation(actor);
     const input = parseBooking(await readJsonObject(request, ["serviceId", "staffId", "startsAt", "customer", "confirmed"]), request.headers.get("idempotency-key"));
     const result = await createAppointment(actor, input);

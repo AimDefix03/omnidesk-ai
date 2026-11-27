@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { DedicatedDatabaseError, dedicatedDatabaseConfig, verifyDedicatedDatabase } from "../src/modules/identity/dedicated-db.mjs";
 
 const expectedTablePrivileges = new Map([
   ["app.ai_daily_usage", "SELECT,INSERT,UPDATE"],
@@ -15,7 +16,7 @@ const expectedTablePrivileges = new Map([
   ["app.inventory_products", "SELECT"],
   ["app.inventory_variants", "SELECT"],
   ["app.knowledge_documents", "SELECT,INSERT,UPDATE"],
-  ["app.memberships", "SELECT,INSERT,UPDATE"],
+  ["app.memberships", "SELECT,INSERT"],
   ["app.organizations", "SELECT,INSERT"],
   ["app.outbox_events", "SELECT,INSERT,UPDATE"],
   ["app.public_booking_ip_limits", "SELECT,INSERT,UPDATE,DELETE"],
@@ -24,6 +25,7 @@ const expectedTablePrivileges = new Map([
   ["app.staff", "SELECT,INSERT,UPDATE"],
   ["app.staff_closures", "SELECT,INSERT,DELETE"],
   ["app.staff_services", "SELECT,INSERT"],
+  ["app.team_invitations", "SELECT"],
   ["app.weekly_hours", "SELECT,INSERT,DELETE"],
   ["public.account", "SELECT,INSERT,UPDATE,DELETE"],
   ["public.pgmigrations", ""],
@@ -43,6 +45,12 @@ const expectedColumnPrivileges = new Map([
   ]],
   ["app.inventory_products", ["INSERT:name", "INSERT:organization_id", "UPDATE:name"]],
   ["app.inventory_variants", ["INSERT:name", "INSERT:organization_id", "INSERT:product_id", "INSERT:sku", "UPDATE:name", "UPDATE:quantity", "UPDATE:sku"]],
+  ["app.memberships", ["UPDATE:access_version", "UPDATE:revoked_at", "UPDATE:role"]],
+  ["app.organizations", ["UPDATE:enabled_modules", "UPDATE:name", "UPDATE:settings_version", "UPDATE:time_zone"]],
+  ["app.team_invitations", [
+    "INSERT:created_by_user_id", "INSERT:expires_at", "INSERT:organization_id", "INSERT:recipient_email", "INSERT:role", "INSERT:token_hash",
+    "UPDATE:accepted_at", "UPDATE:accepted_by_user_id", "UPDATE:revoked_at",
+  ]],
 ]);
 
 class PermissionError extends Error {}
@@ -129,6 +137,11 @@ async function verifyRuntime(client) {
 
 let client;
 try {
+  const args = process.argv.slice(2);
+  if (args.length > 1 || (args.length === 1 && args[0] !== "--dedicated")) {
+    throw new PermissionError("Usage: npm run db:verify-runtime -- [--dedicated]");
+  }
+  const target = dedicatedDatabaseConfig(args[0] === "--dedicated");
   if (!process.env.DATABASE_URL) throw new PermissionError("DATABASE_URL is required");
   client = new Client({
     connectionString: process.env.DATABASE_URL,
@@ -137,9 +150,11 @@ try {
   });
   await client.connect();
   await verifyRuntime(client);
+  if (target) await verifyDedicatedDatabase(client, target);
   console.log("PostgreSQL runtime permissions verified");
+  if (target) console.log("Dedicated PostgreSQL target verified");
 } catch (error) {
-  const message = error instanceof PermissionError
+  const message = error instanceof PermissionError || error instanceof DedicatedDatabaseError
     ? error.message
     : "Could not verify PostgreSQL runtime permissions. Check the connection and PostgreSQL version.";
   console.error(message);

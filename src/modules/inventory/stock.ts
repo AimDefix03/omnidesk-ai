@@ -24,7 +24,7 @@ export async function adjustInventoryStock(actor: ActorContext, variantId: strin
     const scope = [actor.organizationId, variantId];
     const { rows: [variant] } = await client.query<{ quantity: number }>(
       `SELECT v.quantity FROM app.inventory_variants v
-        JOIN app.memberships m ON m.organization_id = v.organization_id AND m.user_id = $3
+        JOIN app.memberships m ON m.organization_id = v.organization_id AND m.user_id = $3 AND m.revoked_at IS NULL
         WHERE v.organization_id = $1 AND v.id = $2 AND m.role IN ('owner', 'admin')
         FOR NO KEY UPDATE OF v FOR SHARE OF m`, [...scope, actor.userId],
     );

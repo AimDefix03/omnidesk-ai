@@ -110,10 +110,11 @@ try {
     return response.ok;
   }, "Next");
 
-  async function api(path, { method = "GET", body, cookie } = {}) {
+  async function api(path, { method = "GET", body, cookie, organizationId } = {}) {
     const headers = {};
     if (body !== undefined) headers["content-type"] = "application/json";
     if (cookie) headers.cookie = cookie;
+    if (organizationId) headers["x-organization-id"] = organizationId;
     if (method !== "GET") headers.origin = origin;
     if (path.startsWith("/api/auth/") && method === "POST") {
       headers["x-auth-proxy-secret"] = proxySecret;
@@ -206,7 +207,14 @@ try {
   const page = await context.newPage();
   const uiEmail = `browser-${randomBytes(5).toString("hex")}@example.invalid`;
   const uiPassword = randomBytes(20).toString("base64url");
-  await page.goto(`${origin}/sign-in`);
+  const beforeInvite = messages.length;
+  const invite = await api("/api/v1/organizations/current/invitations", {
+    method: "POST", cookie: aliceCookie, organizationId: orgA, body: { email: uiEmail, role: "member" },
+  });
+  assert.equal(invite.status, 201, "Creating the team invitation failed");
+  const { invitation } = await invite.json();
+  assert.equal(messages.length, beforeInvite, "Creating an invitation sent an email");
+  await page.goto(`${origin}/join#${invitation.token}`);
   await page.getByRole("button", { name: "Crea account", exact: true }).first().click();
   await page.getByLabel("Nome", { exact: true }).fill("Browser Test");
   await page.getByLabel("Email").fill(uiEmail);
@@ -217,12 +225,19 @@ try {
   await page.getByRole("status").getByText("Account creato", { exact: false }).waitFor();
   await page.getByLabel("Email").fill(uiEmail);
   await page.getByLabel("Password").fill(uiPassword);
-  await page.getByRole("button", { name: "Accedi alla dashboard" }).click();
+  await page.getByRole("button", { name: "Accedi per accettare" }).click();
   await page.getByRole("alert").getByText("Verifica la tua email", { exact: false }).waitFor();
   const uiMessage = await waitFor(() => messages.find((item) => item.to === uiEmail), "browser verification email");
   assert.equal((await fetch(uiMessage.url, { redirect: "manual" })).status, 302);
-  await page.getByRole("button", { name: "Accedi alla dashboard" }).click();
-  await page.waitForURL(`${origin}/dashboard`);
+  await page.getByRole("button", { name: "Accedi per accettare" }).click();
+  await page.getByRole("heading", { name: "Accetta l’invito" }).waitFor();
+  await page.getByRole("button", { name: "Entra nell’organizzazione" }).click();
+  await page.waitForURL(`${origin}/dashboard?org=${orgA}`);
+  const browserMembership = await database.query(
+    'SELECT m.role, m.added_by_user_id FROM app.memberships m JOIN public."user" u ON u.id = m.user_id WHERE m.organization_id = $1 AND u.email = $2',
+    [orgA, uiEmail],
+  );
+  assert.deepEqual(browserMembership.rows, [{ role: "member", added_by_user_id: alice.id }]);
 
   const publicPort = await freePort();
   const publicOrigin = "https://taskkpilot.example.invalid";

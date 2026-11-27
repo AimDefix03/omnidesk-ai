@@ -33,7 +33,7 @@ export async function findAvailableSlots(actor: ActorContext, input: ReturnType<
     `SELECT s.id, s.display_name, v.duration_minutes FROM app.staff_services ss
        JOIN app.staff s ON s.organization_id = ss.organization_id AND s.id = ss.staff_id AND s.active
        JOIN app.services v ON v.organization_id = ss.organization_id AND v.id = ss.service_id AND v.active
-       JOIN app.memberships m ON m.organization_id = ss.organization_id AND m.user_id = $2
+       JOIN app.memberships m ON m.organization_id = ss.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL
       WHERE ss.organization_id = $1 AND ss.service_id = $3
       ORDER BY s.display_name, s.id`,
     params,
@@ -41,7 +41,7 @@ export async function findAvailableSlots(actor: ActorContext, input: ReturnType<
   if (!staff.rows.length) return { timeZone: actor.organization.timeZone, slots: [], truncated: false };
   const staffIds = staff.rows.map((row) => row.id);
   const scoped = `organization_id = $1 AND staff_id = ANY($3::uuid[]) AND EXISTS
-    (SELECT 1 FROM app.memberships m WHERE m.organization_id = $1 AND m.user_id = $2)`;
+    (SELECT 1 FROM app.memberships m WHERE m.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL)`;
   const [hours, closures, appointments] = await Promise.all([
     getPool().query<HourRow>(`SELECT staff_id, weekday, start_minute, end_minute FROM app.weekly_hours WHERE ${scoped}`, [actor.organizationId, actor.userId, staffIds]),
     getPool().query<BlockRow>(`SELECT staff_id, starts_at, ends_at FROM app.staff_closures WHERE ${scoped} AND starts_at < $5 AND ends_at > $4`, [actor.organizationId, actor.userId, staffIds, input.from, input.to]),

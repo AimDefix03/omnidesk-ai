@@ -25,17 +25,20 @@ const migrationCli = fileURLToPath(
 );
 const runtimeCheck = fileURLToPath(new URL("check-db-runtime.mjs", import.meta.url));
 
-function migrate(direction, count) {
+function migrate(direction, count, expectedError) {
   const result = spawnSync(
     process.execPath,
     [migrationCli, direction, ...(count ? [String(count)] : []), "-m", "db/migrations", "--migrations-schema", "public"],
     {
       cwd: fileURLToPath(new URL("..", import.meta.url)),
       env: { ...process.env, DATABASE_URL: testUrl.toString() },
-      stdio: "inherit",
+      ...(expectedError ? { encoding: "utf8" } : { stdio: "inherit" }),
     },
   );
-  if (result.error || result.status !== 0) {
+  if (result.error) throw result.error;
+  if (expectedError) {
+    assert(result.status === 1 && result.stderr.includes(expectedError), "Expected protected migration rollback to be rejected");
+  } else if (result.status !== 0) {
     throw new Error(`migration ${direction} failed`);
   }
 }
@@ -109,8 +112,10 @@ try {
   if (read.rows[0]?.name !== "Grant test") throw new Error("runtime role cannot read its permitted table");
   for (const sql of ["SELECT * FROM public.pgmigrations", "TRUNCATE app.organizations", "CREATE TABLE app.forbidden (id integer)",
     "DELETE FROM app.outbox_events WHERE false", "UPDATE app.services SET active = active WHERE false",
-    "UPDATE app.organizations SET name = name WHERE false", "DELETE FROM app.organizations WHERE false",
-    "DELETE FROM app.memberships WHERE false", "DELETE FROM app.knowledge_documents WHERE false",
+    "UPDATE app.organizations SET id = id WHERE false", "UPDATE app.organizations SET created_at = created_at WHERE false",
+    "DELETE FROM app.organizations WHERE false",
+    "DELETE FROM app.memberships WHERE false", "UPDATE app.memberships SET organization_id = organization_id WHERE false",
+    "UPDATE app.memberships SET added_by_user_id = added_by_user_id WHERE false", "DELETE FROM app.knowledge_documents WHERE false",
     "DELETE FROM app.public_booking_links WHERE false", "SELECT * FROM app.booking_monthly_pending",
     "UPDATE app.appointments SET customer_name = customer_name, customer_contact = customer_contact WHERE false",
     "UPDATE app.appointments SET customer_anonymized_at = CURRENT_TIMESTAMP WHERE false",
@@ -121,6 +126,9 @@ try {
     "UPDATE app.inventory_variants SET product_id = product_id WHERE false",
     "UPDATE app.inventory_movements SET quantity_after = quantity_after WHERE false",
     "DELETE FROM app.inventory_movements WHERE false",
+    "UPDATE app.team_invitations SET role = 'owner' WHERE false",
+    "UPDATE app.team_invitations SET recipient_email = recipient_email WHERE false",
+    "DELETE FROM app.team_invitations WHERE false",
     "INSERT INTO app.booking_monthly_history (organization_id, month, status, booking_count) VALUES (gen_random_uuid(), DATE '2026-01-01', 'confirmed', 5)",
     "UPDATE app.booking_monthly_history SET booking_count = booking_count WHERE false",
     "DELETE FROM app.booking_monthly_history WHERE false"]) {
@@ -163,6 +171,19 @@ try {
     }
   }
   await runtimeDb.end();
+
+  const revokedUser = (await testDb.query(`INSERT INTO public."user" (name, email, "emailVerified")
+    VALUES ('Revoked test member', 'revoked@example.invalid', true) RETURNING id`)).rows[0].id;
+  await assert.rejects(testDb.query(`INSERT INTO app.memberships (organization_id, user_id, role, revoked_at)
+    VALUES ($1, $2, 'owner', CURRENT_TIMESTAMP)`, [firstOrg, revokedUser]), { code: "23514" });
+  await testDb.query(`INSERT INTO app.memberships (organization_id, user_id, role, revoked_at)
+    VALUES ($1, $2, 'member', CURRENT_TIMESTAMP)`, [firstOrg, revokedUser]);
+  migrate("down", 1, "Cannot remove membership revocation while revoked memberships exist");
+  const preserved = await testDb.query(
+    "SELECT revoked_at FROM app.memberships WHERE organization_id = $1 AND user_id = $2", [firstOrg, revokedUser],
+  );
+  assert(preserved.rows[0]?.revoked_at, "Failed rollback reopened revoked access");
+  await testDb.query("DELETE FROM app.memberships WHERE organization_id = $1 AND user_id = $2", [firstOrg, revokedUser]);
 
   const columnGrantMigration = migrationFiles.indexOf("20261124000000_booking_column_grants.mjs");
   assert(columnGrantMigration > 0, "Booking column grant migration is missing");

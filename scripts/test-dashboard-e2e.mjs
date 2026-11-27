@@ -30,6 +30,7 @@ let browser;
 let provider;
 let chatDay = "";
 let providerCalls = 0;
+let latestTools = [];
 
 async function freePort() {
   const listener = createServer();
@@ -50,6 +51,252 @@ async function assertAccessible(page, label) {
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+async function verifyTeam(ownerPage, recipient, organization, origin) {
+  const dashboard = `${origin}/dashboard?org=${organization.id}`;
+  await ownerPage.goto(dashboard);
+  await ownerPage.getByRole("link", { name: "Apri il team" }).click();
+  await ownerPage.getByRole("heading", { name: "Team", exact: true }).waitFor();
+  await ownerPage.getByLabel("Email del destinatario").fill(recipient.email);
+  await ownerPage.getByRole("button", { name: "Crea invito" }).click();
+  await ownerPage.getByText("Invito creato.", { exact: false }).waitFor();
+  const link = new URL(await ownerPage.getByLabel("Link di invito").inputValue());
+  assert(link.origin === origin && link.pathname === "/join" && !link.search && /^[A-Za-z0-9_-]{43}$/.test(link.hash.slice(1)),
+    "Team link did not place the token in the fragment");
+  await assertAccessible(ownerPage, "team mobile");
+  assert(await ownerPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "Mobile team page has horizontal overflow");
+
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const invitePage = await context.newPage();
+    let tokenInRequestUrl = false;
+    invitePage.on("request", (request) => {
+      if (request.url().split("#")[0].includes(link.hash.slice(1))) tokenInRequestUrl = true;
+    });
+    const join = await invitePage.goto(link.toString());
+    assert(join?.ok() && join.headers()["referrer-policy"] === "no-referrer" && join.headers()["cache-control"]?.includes("no-store"),
+      "Invitation landing lacks private cache or referrer headers");
+    await invitePage.getByRole("heading", { name: "Invito al team" }).waitFor();
+    await assertAccessible(invitePage, "invitation sign-in mobile");
+    await invitePage.getByLabel("Email", { exact: true }).fill(recipient.email);
+    await invitePage.getByLabel("Password", { exact: true }).fill(recipient.password);
+    await invitePage.getByRole("button", { name: "Accedi per accettare" }).click();
+    await invitePage.getByRole("heading", { name: "Accetta l’invito" }).waitFor();
+    assert(new URL(invitePage.url()).hash === link.hash, "Sign-in lost the invite fragment");
+    await invitePage.getByRole("button", { name: "Entra nell’organizzazione" }).click();
+    await invitePage.waitForURL(dashboard);
+    await invitePage.getByRole("heading", { name: organization.name }).waitFor();
+    assert(!new URL(invitePage.url()).hash && !tokenInRequestUrl, "The invitation token appeared in a request URL or the workspace");
+    assert(await invitePage.getByRole("link", { name: "Apri il team" }).count() === 0, "Member saw team management navigation");
+    assert(await invitePage.getByRole("link", { name: "Apri impostazioni" }).count() === 0, "Member saw workspace settings navigation");
+    await ownerPage.reload();
+    const memberRow = ownerPage.getByRole("region", { name: "Membri", exact: true })
+      .locator("li").filter({ hasText: "Eva Invito" });
+    await memberRow.getByLabel("Ruolo").selectOption("admin");
+    await memberRow.getByRole("button", { name: "Salva ruolo" }).click();
+    await memberRow.getByText("Accesso aggiornato.").waitFor();
+    const headers = { "x-organization-id": organization.id };
+    assert((await invitePage.request.get(`${origin}/api/v1/organizations/current/memberships`, { headers })).ok(),
+      "The existing session did not get the new privileges");
+    await assertAccessible(ownerPage, "team member management mobile");
+    ownerPage.once("dialog", (dialog) => dialog.accept());
+    await memberRow.getByRole("button", { name: "Revoca accesso" }).click();
+    await memberRow.getByText("Accesso revocato", { exact: true }).waitFor();
+    assert((await invitePage.request.get(`${origin}/api/v1/inventory/products`, { headers })).status() === 404,
+      "The revoked session could still read workspace inventory");
+    await invitePage.goto(dashboard);
+    await invitePage.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();
+    assert(await invitePage.getByRole("heading", { name: organization.name }).count() === 0, "Revoked dashboard revealed the workspace name");
+  } finally {
+    await context.close();
+  }
+
+  await ownerPage.reload();
+  await ownerPage.getByRole("region", { name: "Membri", exact: true }).getByText("Eva Invito", { exact: true }).waitFor();
+  const inviteRow = ownerPage.locator(".operational-list li").filter({ hasText: recipient.email });
+  await inviteRow.getByText("Membro · Accettato").waitFor();
+  assert(await ownerPage.getByLabel("Link di invito").count() === 0, "The original invitation token could be reread");
+}
+
+async function verifyWorkspaceSettings(ownerPage, organization, origin) {
+  await ownerPage.goto(`${origin}/dashboard?org=${organization.id}`);
+  await ownerPage.getByRole("link", { name: "Apri impostazioni" }).click();
+  await ownerPage.getByRole("heading", { name: "Impostazioni workspace" }).waitFor();
+  const name = ownerPage.getByLabel("Nome organizzazione", { exact: true });
+  const zone = ownerPage.getByLabel("Fuso orario IANA", { exact: true });
+  assert(await name.inputValue() === organization.name && await zone.isEditable(), "New workspace settings were not editable");
+  await name.fill("Barberia aggiornata");
+  await zone.fill("Europe/Paris");
+  await ownerPage.getByRole("button", { name: "Salva impostazioni" }).click();
+  await ownerPage.getByText("Impostazioni salvate.").waitFor();
+  await ownerPage.getByText("Barberia aggiornata", { exact: true }).waitFor();
+  await assertAccessible(ownerPage, "workspace settings mobile");
+
+  const path = origin + "/api/v1/organizations/current/settings";
+  const headers = { origin, "x-organization-id": organization.id };
+  const { settings } = await (await ownerPage.request.get(path, { headers })).json();
+  assert(settings.timeZone === "Europe/Paris", "Workspace time zone did not persist after the browser update");
+  const secondTab = await ownerPage.request.patch(path, {
+    headers, data: { name: "Aggiornamento da un’altra scheda", timeZone: settings.timeZone, expectedVersion: settings.version },
+  });
+  assert(secondTab.ok(), "Could not model an update from a second tab");
+  await name.fill("Modifica obsoleta");
+  await ownerPage.getByRole("button", { name: "Salva impostazioni" }).click();
+  await ownerPage.getByRole("alert").getByText("Le impostazioni sono cambiate.", { exact: false }).waitFor();
+  await ownerPage.getByRole("button", { name: "Ricarica impostazioni" }).click();
+  await ownerPage.getByText("Aggiornamento da un’altra scheda", { exact: true }).waitFor();
+  assert(await name.inputValue() === "Aggiornamento da un’altra scheda", "Reload did not replace the stale workspace form");
+
+  const service = await ownerPage.request.post(origin + "/api/v1/booking/services", {
+    headers, data: { name: "Primo servizio", durationMinutes: 30, priceCents: 2000 },
+  });
+  assert(service.status() === 201, "Could not create the first booking service");
+  await ownerPage.reload();
+  await ownerPage.getByText("Il fuso è bloccato", { exact: false }).waitFor();
+  assert(await zone.inputValue() === "Europe/Paris" && !await zone.isEditable() && await name.isEditable(),
+    "Workspace settings did not preserve the locked zone");
+}
+
+async function verifyWorkspaceModules(ownerPage, organizationId, origin) {
+  const overview = `${origin}/dashboard?org=${organizationId}`;
+  const settingsPage = `${origin}/dashboard/settings?org=${organizationId}`;
+  const headers = { origin, "x-organization-id": organizationId };
+  const products = () => ownerPage.request.get(origin + "/api/v1/inventory/products", { headers });
+  const before = (await (await products()).json()).products;
+  assert(before.length > 0, "Module resume test requires existing inventory");
+  const ask = (question) => ownerPage.request.post(origin + "/api/v1/ai/chat", { headers, data: { question } });
+  const checkbox = (name) => ownerPage.getByRole("checkbox", { name, exact: true });
+  const save = async () => {
+    const response = ownerPage.waitForResponse((entry) =>
+      entry.url().endsWith("/organizations/current/settings") && entry.request().method() === "PATCH");
+    await ownerPage.getByRole("button", { name: "Salva impostazioni" }).click();
+    assert((await response).status() === 200, "Workspace modules were not saved");
+    await ownerPage.getByText("Impostazioni salvate.").waitFor();
+  };
+
+  await ownerPage.goto(settingsPage);
+  for (const name of ["Booking", "Inventario", "Informazioni aziendali"]) await checkbox(name).uncheck();
+  await save();
+  const savedModules = await ownerPage.request.get(origin + "/api/v1/organizations/current/settings", { headers });
+  assert(savedModules.ok() && (await savedModules.json()).settings.enabledModules.join(",") === "assistant",
+    "Workspace persisted the wrong enabled modules");
+  await ownerPage.getByText("Booking è sospeso.", { exact: false }).waitFor();
+  assert(await ownerPage.getByRole("button", { name: "Crea link" }).count() === 0, "Paused settings offered link creation");
+  await ownerPage.goto(overview);
+  await ownerPage.getByRole("link", { name: "Prova l’assistente", exact: true }).waitFor();
+  assert(await ownerPage.getByRole("link", { name: "Apri inventario" }).count() === 0, "Paused inventory appeared in the overview");
+  assert(await ownerPage.getByRole("link", { name: "Apri il catalogo" }).count() === 0, "Paused booking appeared in the overview");
+  assert(await ownerPage.getByRole("link", { name: "Apri le fonti" }).count() === 0, "Paused knowledge appeared in the overview");
+  assert((await products()).status() === 403, "Direct API access ignored the paused inventory module");
+  const analytics = `${origin}/dashboard/analytics?org=${organizationId}`;
+  await ownerPage.goto(analytics);
+  await ownerPage.getByText("Le statistiche sono disponibili quando è attivo", { exact: false }).waitFor();
+  assert(await ownerPage.getByRole("region").count() === 0, "Paused modules still exposed metrics");
+  await ownerPage.goto(`${origin}/dashboard/inventory?org=${organizationId}`);
+  await ownerPage.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();
+  const callsBefore = providerCalls;
+  const fallback = await ask("Che cosa è attivo in questo workspace?");
+  assert(fallback.ok() && (await fallback.json()).answer.includes("Nessun modulo dati è attivo") && providerCalls === callsBefore,
+    "Assistant with no data modules did not return a local fallback");
+
+  await ownerPage.goto(settingsPage);
+  await checkbox("Informazioni aziendali").check();
+  await save();
+  const forbiddenTool = await ask("Giacenza MIX-7?");
+  assert(forbiddenTool.status() === 502 && (await forbiddenTool.json()).code === "ai_invalid_tool_call" &&
+    latestTools.join(",") === "lookup_business_info", "Assistant exposed or executed a tool from a disabled module");
+
+  await checkbox("Assistente AI").uncheck();
+  await save();
+  const assistantOff = await ask("Giacenza MIX-7?");
+  assert(assistantOff.status() === 403 && (await assistantOff.json()).code === "workspace_module_disabled" &&
+    providerCalls === callsBefore + 1, "Paused assistant called the provider");
+
+  await checkbox("Inventario").check();
+  await save();
+  assert(JSON.stringify((await (await products()).json()).products) === JSON.stringify(before), "Inventory data changed during module pause or resume");
+  await assertAccessible(ownerPage, "workspace module settings mobile");
+  await ownerPage.goto(analytics);
+  await ownerPage.getByRole("region", { name: "Inventario", exact: true }).getByText("Varianti esaurite").waitFor();
+  assert(await ownerPage.getByRole("region", { name: "Storico mensile Booking" }).count() === 0, "Paused Booking still exposed its history");
+}
+
+async function verifyAnalytics({ ownerPage, memberPage, origin, org, otherOrg, ownerId, memberId }) {
+  const dashboard = (id) => `${origin}/dashboard?org=${id}`;
+  const analytics = (id) => `${origin}/dashboard/analytics?org=${id}`;
+  await ownerPage.goto(analytics(org.id));
+  await ownerPage.getByText("Nessun dato mensile disponibile.", { exact: true }).waitFor();
+  await testDb.query(`INSERT INTO app.booking_monthly_history (organization_id, month, status, booking_count)
+    SELECT organization_id, (date_trunc('month', CURRENT_TIMESTAMP) - make_interval(months => age))::date, status, count
+    FROM (VALUES ($1::uuid, 5, 'confirmed', 11), ($1, 5, 'cancelled', 7),
+                 ($1, 1, 'confirmed', 97), ($1, 16, 'cancelled', 98), ($2::uuid, 5, 'confirmed', 99))
+      AS fixture(organization_id, age, status, count)`, [org.id, otherOrg.id]);
+  await testDb.query(`INSERT INTO app.booking_monthly_pending (organization_id, month, status, booking_count)
+    VALUES ($1, (date_trunc('month', CURRENT_TIMESTAMP) - INTERVAL '6 months')::date, 'confirmed', 4)`, [org.id]);
+  await testDb.query(`INSERT INTO app.inventory_variants (organization_id, product_id, name, sku)
+    SELECT organization_id, id, 'Statistica riservata prodotto', 'EMPTY-METRIC'
+    FROM app.inventory_products WHERE organization_id = $1`, [org.id]);
+  await testDb.query(`INSERT INTO app.knowledge_documents
+      (organization_id, title, body, status, created_by_user_id, updated_by_user_id, published_at)
+    SELECT $1, 'Statistica riservata fonte', 'Statistica riservata contenuto', status, $2, $2,
+      CASE WHEN status = 'published' THEN CURRENT_TIMESTAMP END
+    FROM (VALUES ('published'), ('draft'), ('draft')) AS sources(status)`, [org.id, ownerId]);
+
+  async function checkDashboard(page, id, expectedInventory, expectedKnowledge, expectedBooking) {
+    const response = await page.goto(analytics(id));
+    assert(response?.ok() && response.headers()["cache-control"]?.includes("no-store"),
+      "Analytics had no private cache control or failed to load");
+    const section = (name) => page.getByRole("region", { name, exact: true });
+    await section("Inventario").getByText("Varianti esaurite", { exact: true }).waitFor();
+    const inventory = (await section("Inventario").locator("dd").allTextContents()).join(",");
+    assert(inventory === expectedInventory, `Wrong inventory aggregates: expected ${expectedInventory}, found ${inventory}`);
+    assert((await section("Informazioni aziendali").locator("dd").allTextContents()).join(",") === expectedKnowledge,
+      "Wrong knowledge aggregates or foreign documents counted");
+    const rows = section("Storico mensile Booking").locator("tbody tr");
+    const visible = await rows.evaluateAll((entries) => entries.map((entry) =>
+      Array.from(entry.querySelectorAll("td")).slice(1).map((cell) => cell.textContent).join(":")));
+    assert(visible.join(",") === expectedBooking, "Booking included a foreign, recent, expired or unreleased group");
+    assert(!(await page.content()).match(/Statistica riservata|browser@example\.invalid|EMPTY-METRIC/),
+      "Analytics serialized a document, SKU or customer contact");
+  }
+
+  await ownerPage.goto(dashboard(org.id));
+  await ownerPage.getByRole("link", { name: "Apri statistiche" }).click();
+  await ownerPage.waitForURL(analytics(org.id));
+  await checkDashboard(ownerPage, org.id, "1,2,1", "1,2", "Annullati:7,Confermati:11");
+  await assertAccessible(ownerPage, "analytics mobile");
+  assert(await ownerPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "Analytics has horizontal overflow");
+  await ownerPage.goto(analytics(otherOrg.id));
+  await ownerPage.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();
+  assert(await ownerPage.getByRole("table").count() === 0, "Foreign workspace exposed its history");
+
+  const change = (data) => ownerPage.request.patch(`${origin}/api/v1/organizations/current/memberships/${memberId}`, {
+    headers: { origin, "x-organization-id": org.id }, data,
+  });
+  assert((await change({ action: "change_role", role: "member", expectedVersion: 1 })).ok(), "Analytics member setup failed");
+  await memberPage.goto(dashboard(org.id));
+  await memberPage.getByRole("heading", { name: org.name }).waitFor();
+  assert(await memberPage.getByRole("link", { name: "Apri statistiche" }).count() === 0, "Member saw analytics navigation");
+  await memberPage.goto(analytics(org.id));
+  await memberPage.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();
+
+  assert((await change({ action: "change_role", role: "admin", expectedVersion: 2 })).ok(), "Analytics admin setup failed");
+  await checkDashboard(memberPage, org.id, "1,2,1", "1,2", "Annullati:7,Confermati:11");
+  assert((await change({ action: "revoke", expectedVersion: 3 })).ok(), "Analytics access revocation failed");
+  await memberPage.goto(analytics(org.id));
+  await memberPage.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();
+  assert(await memberPage.getByRole("table").count() === 0, "Revoked session still received analytics");
+  await checkDashboard(memberPage, otherOrg.id, "1,2,2", "0,0", "Confermati:99");
+
+  const anon = await browser.newContext();
+  try {
+    const guest = await anon.newPage();
+    await guest.goto(analytics(org.id));
+    await guest.waitForURL(`${origin}/sign-in`);
+  } finally {
+    await anon.close();
+  }
 }
 
 async function verifyInventory({ page, memberPage, memberId, origin, organizationId, otherOrganizationId }) {
@@ -237,6 +484,7 @@ try {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    latestTools = input.tools?.map((tool) => tool.name) ?? [];
     assert(request.url === "/v1/responses" && input.tool_choice === "required" && chatDay,
       "Unexpected provider request in dashboard test");
     const question = input.input.find((item) => item.role === "user")?.content;
@@ -296,9 +544,9 @@ try {
       headers: { "content-type": "application/json", origin },
       body: JSON.stringify({ email, password, name: label }),
     });
-    assert(response.ok, `${label} sign-up failed: HTTP ${response.status} ${await response.text()}`);
+    if (!response.ok) throw new Error(`${label} sign-up failed: HTTP ${response.status}`);
     const cookie = response.headers.getSetCookie().map((part) => part.split(";", 1)[0]).join("; ");
-    return { email, password, cookie };
+    return { id: (await response.json()).user.id, email, password, cookie };
   }
 
   async function createOrg(cookie, name) {
@@ -518,6 +766,14 @@ try {
   await verifyInventory({ page, memberPage: freshPage, memberId: freshUserId, origin,
     organizationId: secondOrg.id, otherOrganizationId: otherOrg.id });
 
+  const teamRecipient = await signUp("Eva Invito");
+  await testDb.query('UPDATE public."user" SET "emailVerified" = true WHERE id = $1', [teamRecipient.id]);
+  await verifyTeam(page, teamRecipient, firstOrg, origin);
+  await verifyWorkspaceSettings(page, firstOrg, origin);
+  await verifyAnalytics({ ownerPage: page, memberPage: freshPage, origin,
+    org: secondOrg, otherOrg, ownerId: alice.id, memberId: freshUserId });
+  await verifyWorkspaceModules(page, secondOrg.id, origin);
+
   await page.goto(`${origin}/dashboard?org=${otherOrg.id}`);
   await page.getByRole("heading", { name: "Non troviamo questo workspace." }).waitFor();
   assert(await page.getByRole("heading", { name: "Non troviamo questo workspace." }).isVisible(), "Cross-tenant dashboard was not denied");
@@ -527,7 +783,7 @@ try {
   await page.goto(`${origin}/dashboard`);
   await page.waitForURL(`${origin}/sign-in`);
 
-  console.log("Dashboard e2e: login, tenant switch/deny, booking, inventory, logout, mobile and axe passed");
+  console.log("Dashboard e2e: login, tenant switch/deny, booking, inventory, team, settings, modules, analytics, mobile and axe passed");
 } finally {
   await browser?.close().catch(() => undefined);
   if (provider) await new Promise((resolve) => provider.close(resolve));

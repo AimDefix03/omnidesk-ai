@@ -49,6 +49,22 @@ npm run test:booking
 
 Better Auth espone `/api/auth/*`. Le API `/api/v1/organizations` permettono a un utente autenticato di creare un'organizzazione (diventa owner) e vedere soltanto le proprie organizzazioni. `/api/v1/organizations/current` e `/api/v1/organizations/current/memberships` richiedono l'header `x-organization-id`: il server verifica la membership prima di leggere o modificare dati. L'owner può aggiungere utenti già registrati come `admin` o `member`; owner e admin possono leggere l'elenco, mentre un member può leggere solo l'organizzazione. Le richieste POST richiedono `Origin` uguale a `BETTER_AUTH_URL`.
 
+### Inviti al team
+
+Da **Team**, il titolare crea un invito per email, sceglie il ruolo e condivide il link mostrato al momento della creazione. Il link scade dopo sette giorni e il titolare può revocarlo. Il destinatario accede o si registra da quella pagina e accetta con lo stesso indirizzo verificato. Per provare la registrazione in locale usare `AUTH_VERIFICATION_MODE=local-http` con un sink di verifica. Il test `npm run test:email-verification` avvia automaticamente il proprio sink. La creazione dell'invito richiede la condivisione manuale del link.
+
+Il titolare può cambiare il ruolo tra membro e amministratore o revocare l'accesso. La revoca vale per il solo workspace selezionato, anche se il membro ha già effettuato l'accesso. Il titolare può reinvitarlo con un nuovo link, da accettare con l'indirizzo verificato. La revoca dell'accesso o il passaggio da amministratore a membro invalida definitivamente i link cliente Booking creati da quel membro.
+
+### Impostazioni del workspace
+
+Da **Impostazioni**, il titolare può rinominare l'organizzazione e scegliere il fuso orario IANA prima di configurare Booking. La presenza di un servizio, di una persona dello staff o dello storico mensile blocca il fuso. Gli amministratori consultano le impostazioni. Il salvataggio confronta la versione caricata con quella corrente e richiede di ricaricare la pagina se un'altra scheda ha già cambiato i valori.
+
+Il titolare può sospendere e riattivare Booking, Inventario, Informazioni aziendali e Assistente AI per la propria organizzazione. I quattro moduli partono attivi. Le pagine, le API e i tool dei moduli sospesi vengono esclusi. Booking sospende anche i link cliente. Titolare e amministratori possono revocarli dalle impostazioni prima di riprendere il servizio. Alla riattivazione tornano utilizzabili i link ancora validi e non revocati, se `PUBLIC_BOOKING_ENABLED=true`.
+
+### Statistiche del workspace
+
+Da **Panoramica → Apri statistiche**, titolare e amministratori possono consultare prodotti a catalogo, varianti registrate ed esaurite, e il numero di fonti pubblicate e bozze. Lo storico Booking mostra i conteggi già pubblicati per mese e stato secondo la finestra di conservazione e la soglia minima di cinque. La pagina omette i moduli sospesi. Lo storico rimane vuoto fino alla pubblicazione dei primi aggregati.
+
 ## Dashboard iniziale
 
 `/sign-in` offre accesso e creazione account; `/dashboard` richiede una sessione. Il selettore organizzazione usa `?org=` solo per la scelta: il server verifica la membership nel database prima di mostrare ruolo, fuso orario e numero dei membri. Chi non ha organizzazioni può crearne una. `/dashboard/knowledge?org=...` permette a owner e admin di creare bozze e pubblicare o ritirare fonti; i member vedono solo le fonti pubblicate. `/dashboard/ai?org=...` risponde usando solo fonti pubblicate pertinenti e mostra i riferimenti. `/dashboard/booking?org=...` permette di configurare servizi, persone dello staff, assegnazioni e orari settimanali. `/dashboard/booking/appointments?org=...` permette a owner/admin di cercare slot, confermare, spostare o annullare appuntamenti, aggiungere assenze, creare/revocare link cliente e vedere lo stato degli eventi email. `npm run test:dashboard` verifica i flussi in browser con database isolato, due tenant, layout mobile e controlli axe di accessibilità base.

@@ -11,7 +11,8 @@ export async function listMonthlyHistory(actor: ActorContext) {
        FROM app.booking_monthly_history h
        JOIN app.organizations o ON o.id = h.organization_id
        JOIN app.memberships m ON m.organization_id = h.organization_id
-      WHERE h.organization_id = $1 AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+      WHERE h.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
+        AND 'booking' = ANY(o.enabled_modules)
         AND h.booking_count >= 5
         AND ((h.month + INTERVAL '1 month') AT TIME ZONE o.time_zone) <= CURRENT_TIMESTAMP - INTERVAL '2160 hours'
         AND ((h.month + INTERVAL '13 months') AT TIME ZONE o.time_zone) > CURRENT_TIMESTAMP

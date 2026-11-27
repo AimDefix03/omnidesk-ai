@@ -6,7 +6,7 @@ export const runtime = "nodejs";
 
 export function GET(request: Request) {
   return handleApi(async () => {
-    const actor = await resolveActor(request);
+    const actor = await resolveActor(request, "booking");
     const query = parseAvailabilityQuery(new URL(request.url));
     return { body: await findAvailableSlots(actor, query) };
   });

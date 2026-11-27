@@ -26,7 +26,7 @@ export async function exportInventory(actor: ActorContext): Promise<string> {
       LEFT JOIN app.inventory_variants v ON v.organization_id = p.organization_id AND v.product_id = p.id
       WHERE p.organization_id = $1
         AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = p.organization_id
-          AND m.user_id = $2 AND m.role IN ('owner', 'admin'))
+          AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin'))
       ORDER BY p.name, p.id, v.sku LIMIT $3`,
     [actor.organizationId, actor.userId, exportLimit + 1],
   );

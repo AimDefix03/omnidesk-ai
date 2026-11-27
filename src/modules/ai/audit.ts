@@ -12,7 +12,7 @@ export async function claimAiRequest(actor: ActorContext, model: string): Promis
   try {
     await client.query("BEGIN");
     const membership = await client.query(
-      "SELECT 1 FROM app.memberships WHERE organization_id = $1 AND user_id = $2 FOR SHARE",
+      "SELECT 1 FROM app.memberships WHERE organization_id = $1 AND user_id = $2 AND revoked_at IS NULL FOR SHARE",
       [actor.organizationId, actor.userId],
     );
     if (!membership.rows[0]) throw new ApiError(404, "organization_not_found", "Organization not found");

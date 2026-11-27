@@ -402,6 +402,62 @@ try {
   const publicAppointment = (await publicBooking.json()).appointment;
   const publicProvenance = await testDb.query("SELECT public_booking_link_id FROM app.appointments WHERE organization_id = $1 AND id = $2", [orgA, publicAppointment.id]);
   assert(publicProvenance.rows[0]?.public_booking_link_id === link.id, "Public booking provenance missing");
+
+  const settingsPath = "/api/v1/organizations/current/settings";
+  const revocableLink = await api(linkPath, { method: "POST", cookie: alice.cookie, org: orgA });
+  assert(revocableLink.status === 201, "Could not create the revocation fixture");
+  const toRevoke = (await revocableLink.json()).link;
+  const settings = (await (await api(settingsPath, { cookie: alice.cookie, org: orgA })).json()).settings;
+  const setModules = (enabledModules, expectedVersion) => api(settingsPath, { method: "PATCH", cookie: alice.cookie, org: orgA,
+    body: { name: settings.name, timeZone: settings.timeZone, expectedVersion, enabledModules } });
+  const paused = await setModules(settings.enabledModules.filter((module) => module !== "booking"), settings.version);
+  assert(paused.ok, "Pausing the booking module failed");
+  const pausedVersion = (await paused.json()).settings.version;
+  const beforePause = (await testDb.query(
+    "SELECT request_count, booking_count FROM app.public_booking_links WHERE organization_id = $1 AND id = $2", [orgA, link.id],
+  )).rows[0];
+  assert((await api(`/book/${link.token}`)).status === 404, "A paused organization still exposed the public booking page");
+  assert((await api(publicAvailability)).status === 404, "A paused organization still exposed public availability");
+  assert((await api(publicBookingPath, { method: "POST", body: publicBody, idempotencyKey: randomUUID() })).status === 404,
+    "A paused organization still accepted public appointments");
+  const afterPause = (await testDb.query(
+    "SELECT request_count, booking_count FROM app.public_booking_links WHERE organization_id = $1 AND id = $2", [orgA, link.id],
+  )).rows[0];
+  assert(JSON.stringify(beforePause) === JSON.stringify(afterPause), "A disabled booking link consumed its own quota");
+  const pausedLinks = await api(linkPath, { cookie: alice.cookie, org: orgA });
+  assert(pausedLinks.ok && (await pausedLinks.json()).links.some((item) => item.id === toRevoke.id), "Owner could not inspect links while Booking was paused");
+  assert((await api(linkPath, { method: "POST", cookie: alice.cookie, org: orgA })).status === 403, "Paused Booking created a new link");
+  assert((await api(`${linkPath}/${toRevoke.id}`, { method: "DELETE", cookie: alice.cookie, org: orgA })).ok,
+    "Owner could not revoke a link while Booking was paused");
+  assert((await setModules(settings.enabledModules, pausedVersion)).ok, "Reactivating the booking module failed");
+  assert((await api(publicAvailability)).status === 200, "An eligible public link did not resume after reactivation");
+  assert((await api(publicAvailability.replace(link.token, toRevoke.token))).status === 404, "Reactivation restored a revoked link");
+
+  await testDb.query("BEGIN");
+  let inFlight;
+  try {
+    await testDb.query("UPDATE app.organizations SET enabled_modules = array_remove(enabled_modules, 'booking') WHERE id = $1", [orgA]);
+    inFlight = api(publicBookingPath, { method: "POST", body: publicBody, idempotencyKey: randomUUID() });
+    let waiting = false;
+    for (let attempt = 0; attempt < 70 && !waiting; attempt += 1) {
+      await testDb.query("SELECT pg_stat_clear_snapshot()");
+      const { rows: [state] } = await testDb.query(`SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+          AND query LIKE '%ANY(enabled_modules) FOR SHARE%'
+      ) AS waiting`);
+      waiting = state.waiting;
+      if (!waiting) await delay(25);
+    }
+    assert(waiting, "Public booking did not wait for the module change");
+  } finally {
+    await testDb.query("COMMIT");
+  }
+  assert((await inFlight).status === 404, "In-flight public booking ignored the committed module change");
+  const latest = await api(settingsPath, { cookie: alice.cookie, org: orgA });
+  assert(latest.ok && (await setModules(settings.enabledModules, (await latest.json()).settings.version)).ok,
+    "Could not restore the booking module after the concurrent pause");
+
   await testDb.query("UPDATE app.public_booking_links SET request_count = 199 WHERE id = $1", [link.id]);
   assert((await api(publicAvailability)).status === 200, "Public link request below limit rejected");
   assert((await api(publicAvailability)).status === 429, "Public link request limit not enforced");
@@ -753,6 +809,63 @@ try {
   }
   await new Promise((resolve) => mockEmailServer.close(resolve));
   mockEmailServer = null;
+
+  const membersPath = "/api/v1/organizations/current/memberships";
+  assert((await api(membersPath, { method: "POST", cookie: alice.cookie, org: orgA, body: { userId: bob.id, role: "admin" } })).status === 201,
+    "Owner could not add the test Booking admin");
+  const setAccess = (body) => api(`${membersPath}/${bob.id}`, { method: "PATCH", cookie: alice.cookie, org: orgA, body });
+  async function adminLink() {
+    const response = await api(linkPath, { method: "POST", cookie: bob.cookie, org: orgA });
+    assert(response.status === 201, "Active admin could not issue a Booking link");
+    return (await response.json()).link;
+  }
+  const firstAdminLink = await adminLink();
+  const tokenAvailability = (token) => api(publicAvailability.replace(link.token, token));
+  assert((await tokenAvailability(firstAdminLink.token)).status === 200, "Active admin's Booking link did not work");
+  assert((await setAccess({ action: "change_role", role: "member", expectedVersion: 1 })).status === 200, "Booking admin demotion failed");
+  assert((await tokenAvailability(firstAdminLink.token)).status === 404, "Demoted admin's Booking link still worked");
+  assert((await api(linkPath, { method: "POST", cookie: bob.cookie, org: orgA })).status === 403, "Demoted admin issued a link");
+  assert((await setAccess({ action: "change_role", role: "admin", expectedVersion: 2 })).status === 200, "Booking admin promotion failed");
+  assert((await tokenAvailability(firstAdminLink.token)).status === 404, "Promotion reopened an old Booking link");
+  const secondAdminLink = await adminLink();
+
+  async function waitForBlockedQuery(prefix, message) {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      await testDb.query("SELECT pg_stat_clear_snapshot()");
+      const { rows: [{ waiting }] } = await testDb.query(`SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
+          AND wait_event_type = 'Lock' AND starts_with(ltrim(query), $1)
+      ) AS waiting`, [prefix]);
+      if (waiting) return;
+      await delay(25);
+    }
+    throw new Error(message);
+  }
+  await testDb.query("BEGIN");
+  let revocation;
+  let racingLink;
+  try {
+    // Hold the existing link so revocation pauses after locking the membership.
+    await testDb.query("SELECT id FROM app.public_booking_links WHERE organization_id = $1 AND id = $2 FOR UPDATE",
+      [orgA, secondAdminLink.id]);
+    revocation = api(`${membersPath}/${bob.id}`, { method: "PATCH", cookie: alice.cookie, org: orgA,
+      body: { action: "revoke", expectedVersion: 3 } });
+    await waitForBlockedQuery("UPDATE app.public_booking_links SET revoked_at", "Revocation did not wait for the existing Booking link");
+    racingLink = api(linkPath, { method: "POST", cookie: bob.cookie, org: orgA });
+    await waitForBlockedQuery("INSERT INTO app.public_booking_links", "Link creation did not wait for revocation");
+  } finally {
+    await testDb.query("ROLLBACK");
+  }
+  const [revocationResult, racingLinkResult] = await Promise.all([revocation, racingLink]);
+  assert(revocationResult.status === 200, "Booking admin revocation failed");
+  assert(racingLinkResult.status === 403, "Concurrent link issuance bypassed revocation after passing the initial role check");
+  assert((await tokenAvailability(secondAdminLink.token)).status === 404, "Revoked admin's Booking link still worked");
+  const revokedLinks = await testDb.query(`SELECT count(*)::integer AS count FROM app.public_booking_links
+    WHERE organization_id = $1 AND created_by_user_id = $2 AND revoked_at IS NOT NULL`, [orgA, bob.id]);
+  assert(revokedLinks.rows[0].count === 2, "Booking links did not persist as revoked");
+  assert((await api(linkPath, { cookie: bob.cookie, org: orgB })).status === 200, "Booking revocation affected another tenant");
+
   // RLS changes only this disposable database after the application and worker checks.
   await verifyAppointmentRowSecurity([orgA, orgB]);
   console.log("Booking integration: lifecycle, public link, limits, restricted worker, tenant denials and PostgreSQL row security rehearsal passed");

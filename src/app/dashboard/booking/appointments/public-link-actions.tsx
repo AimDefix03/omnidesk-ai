@@ -5,7 +5,9 @@ import { useState } from "react";
 
 type Link = { id: string; createdAt: string; expiresAt: string; revokedAt: string | null };
 
-export function PublicLinkActions({ organizationId, links, enabled }: { organizationId: string; links: Link[]; enabled: boolean }) {
+export function PublicLinkActions({ organizationId, links, enabled, allowCreate = true }: {
+  organizationId: string; links: Link[]; enabled: boolean; allowCreate?: boolean;
+}) {
   const router = useRouter();
   const [freshUrl, setFreshUrl] = useState("");
   const [pending, setPending] = useState(false);
@@ -32,11 +34,14 @@ export function PublicLinkActions({ organizationId, links, enabled }: { organiza
   }
   return <section className="tool-panel appointment-wide" aria-labelledby="public-links-title">
     <h2 id="public-links-title">Link per i clienti</h2>
-    <p className="muted">Ogni link scade dopo 30 giorni, può essere revocato e limita il numero di richieste. Il link completo viene mostrato una sola volta.</p>
-    {!enabled && <p className="muted">Canale pubblico disattivato. Per provarlo localmente imposta PUBLIC_BOOKING_ENABLED=true e riavvia l’app.</p>}
+    <p className="muted">{allowCreate
+      ? "Ogni link scade dopo 30 giorni, può essere revocato e limita il numero di richieste. Il link completo viene mostrato una sola volta."
+      : "Booking è sospeso. Puoi revocare i link esistenti prima di riattivarlo."}</p>
+    {allowCreate && !enabled && <p className="muted">Canale pubblico disattivato. Per provarlo localmente imposta PUBLIC_BOOKING_ENABLED=true e riavvia l’app.</p>}
     {error && <p role="alert" className="form-error">{error}</p>}
-    <button type="button" className="button button-secondary" disabled={pending} onClick={create}>Crea link</button>
-    {freshUrl && <p className="public-link-result"><label>Conserva e condividi questo link <input readOnly value={freshUrl} onFocus={(event) => event.currentTarget.select()} /></label></p>}
-    {links.length > 0 && <ul className="operational-list">{links.map((link) => <li key={link.id}><div><strong>{link.revokedAt ? "Revocato" : new Date(link.expiresAt) <= new Date() ? "Scaduto" : "Attivo"}</strong><span>Scadenza: {new Date(link.expiresAt).toLocaleString("it-IT")}</span><span>ID {link.id}</span></div>{!link.revokedAt && <button type="button" className="text-button" disabled={pending} onClick={() => revoke(link.id)}>Revoca</button>}</li>)}</ul>}
+    {allowCreate && <button type="button" className="button button-secondary" disabled={pending} onClick={create}>Crea link</button>}
+    {allowCreate && freshUrl && <p className="public-link-result"><label>Conserva e condividi questo link <input readOnly value={freshUrl} onFocus={(event) => event.currentTarget.select()} /></label></p>}
+    {!allowCreate && !links.length && <p className="muted">Nessun link da revocare.</p>}
+    {links.length > 0 && <ul className="operational-list">{links.map((link) => <li key={link.id}><div><strong>{link.revokedAt ? "Revocato" : new Date(link.expiresAt) <= new Date() ? "Scaduto" : allowCreate ? "Attivo" : "Sospeso"}</strong><span>Scadenza: {new Date(link.expiresAt).toLocaleString("it-IT")}</span><span>ID {link.id}</span></div>{!link.revokedAt && <button type="button" className="text-button" disabled={pending} onClick={() => revoke(link.id)}>Revoca</button>}</li>)}</ul>}
   </section>;
 }

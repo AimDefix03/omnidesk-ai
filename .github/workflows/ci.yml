@@ -57,6 +57,8 @@ jobs:
         run: npm run db:test:migrations
       - name: Build
         run: npm run build
+      - name: Dedicated PostgreSQL isolation test
+        run: npm run test:dedicated-db
       - name: Identity integration tests
         run: npm run test:identity
       - name: AI Core integration tests (mock provider)

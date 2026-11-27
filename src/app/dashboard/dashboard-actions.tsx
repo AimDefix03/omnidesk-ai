@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
-export function SignOutButton() {
+export function SignOutButton({ stayOnPage = false }: { stayOnPage?: boolean }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -13,7 +13,7 @@ export function SignOutButton() {
     try {
       const response = await fetch("/api/auth/sign-out", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
       if (!response.ok) throw new Error("sign out failed");
-      router.replace("/sign-in");
+      if (!stayOnPage) router.replace("/sign-in");
       router.refresh();
     } catch {
       setError("Uscita non riuscita. Riprova.");

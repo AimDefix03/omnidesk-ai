@@ -6,6 +6,7 @@ export const runtime = "nodejs";
 export function GET(request: Request) {
   return handleApi(async () => {
     const actor = await resolveActor(request);
-    return { body: { organization: { ...actor.organization, role: actor.role } } };
+    const { id, name, timeZone } = actor.organization;
+    return { body: { organization: { id, name, timeZone, role: actor.role } } };
   });
 }

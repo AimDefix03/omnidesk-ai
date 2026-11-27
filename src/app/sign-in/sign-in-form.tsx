@@ -20,7 +20,7 @@ function failureMessage(mode: "sign-in" | "sign-up", status: number, failure: Au
   return "Non è stato possibile creare l’account. Controlla i dati inseriti.";
 }
 
-export function SignInForm({ allowSignUp }: { allowSignUp: boolean }) {
+export function SignInForm({ allowSignUp, forInvitation = false }: { allowSignUp: boolean; forInvitation?: boolean }) {
   const router = useRouter();
   const [selectedMode, setMode] = useState<"sign-in" | "sign-up">("sign-in");
   const mode = allowSignUp ? selectedMode : "sign-in";
@@ -56,7 +56,7 @@ export function SignInForm({ allowSignUp }: { allowSignUp: boolean }) {
           return;
         }
       }
-      router.replace("/dashboard");
+      if (!forInvitation) router.replace("/dashboard");
       router.refresh();
     } catch {
       setError("Connessione non disponibile. Riprova tra poco.");
@@ -72,7 +72,8 @@ export function SignInForm({ allowSignUp }: { allowSignUp: boolean }) {
         <button type="button" className={mode === "sign-up" ? "auth-mode-active" : ""} aria-pressed={mode === "sign-up"} onClick={() => { setMode("sign-up"); setError(""); setNotice(""); }}>Crea account</button>
       </div>}
       <h2 id="auth-title">{mode === "sign-in" ? "Bentornato" : "Inizia da qui"}</h2>
-      <p className="muted">{mode === "sign-in" ? "Usa le credenziali del tuo account." : "Crea un account per configurare la prima organizzazione."}</p>
+      <p className="muted">{mode === "sign-in" ? "Usa le credenziali del tuo account." :
+        forInvitation ? "Registrati con l’indirizzo email a cui è destinato l’invito." : "Crea un account per configurare la prima organizzazione."}</p>
       <form onSubmit={submit} className="form-stack">
         {mode === "sign-up" && <label>Nome <input name="name" type="text" autoComplete="name" required maxLength={120} /></label>}
         <label>Email <input name="email" type="email" autoComplete="email" required />{mode === "sign-up" && <span className="field-hint">Usa un indirizzo completo, per esempio nome@dominio.it.</span>}</label>
@@ -80,7 +81,7 @@ export function SignInForm({ allowSignUp }: { allowSignUp: boolean }) {
         {error && <p className="form-error" role="alert">{error}</p>}
         {notice && <p className="form-note" role="status">{notice}</p>}
         <button className="button button-primary button-wide" type="submit" disabled={pending}>
-          {pending ? "Attendi…" : mode === "sign-in" ? "Accedi alla dashboard" : "Crea account"}
+          {pending ? "Attendi…" : mode === "sign-in" ? forInvitation ? "Accedi per accettare" : "Accedi alla dashboard" : "Crea account"}
         </button>
       </form>
       <p className="auth-note">{allowSignUp

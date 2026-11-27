@@ -5,7 +5,7 @@ import { inventoryWrite } from "@/modules/inventory/http";
 
 export function GET(request: Request) {
   return handleApi(async () => {
-    const actor = await resolveActor(request);
+    const actor = await resolveActor(request, "inventory");
     const page = inventoryPage(new URL(request.url).searchParams.get("page"));
     return { body: await listInventoryProducts(actor, page) };
   });

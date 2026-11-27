@@ -15,7 +15,7 @@ import { PublicLinkActions } from "./public-link-actions";
 export const metadata = { title: "Disponibilità e appuntamenti · OmniDesk AI" };
 
 export default async function AppointmentsPage({ searchParams }: { searchParams: Promise<{ org?: string | string[] }> }) {
-  const { actor, userName } = await loadWorkspace(searchParams);
+  const { actor, userName } = await loadWorkspace(searchParams, "booking");
   if (actor.role === "member") notFound();
   const [catalog, appointments, closures, links, events] = await Promise.all([
     listCatalog(actor), listUpcomingAppointments(actor), listClosures(actor), listPublicLinks(actor), listDeliveryStatus(actor),

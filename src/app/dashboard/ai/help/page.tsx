@@ -11,7 +11,7 @@ import { HelpActions } from "./help-actions";
 export const metadata = { title: "Richieste di supporto · OmniDesk AI" };
 
 export default async function HelpPage({ searchParams }: { searchParams: Promise<{ org?: string | string[]; before?: string | string[] }> }) {
-  const { actor, userName } = await loadWorkspace(searchParams);
+  const { actor, userName } = await loadWorkspace(searchParams, "assistant");
   if (actor.role === "member") notFound();
   const { before } = await searchParams;
   if (before !== undefined && typeof before !== "string") notFound();

@@ -12,7 +12,7 @@ export function GET(request: Request) {
 export function POST(request: Request) {
   return handleApi(async () => {
     assertSameOrigin(request);
-    const actor = await resolveActor(request);
+    const actor = await resolveActor(request, "booking");
     await limitBookingMutation(actor);
     return { status: 201, body: { link: await createPublicLink(actor) } };
   });

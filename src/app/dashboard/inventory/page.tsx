@@ -13,7 +13,7 @@ export const metadata = { title: "Inventario · OmniDesk AI" };
 type Query = { org?: string | string[]; product?: string | string[]; page?: string | string[] };
 
 export default async function InventoryPage({ searchParams }: { searchParams: Promise<Query> }) {
-  const { actor, userName } = await loadWorkspace(searchParams);
+  const { actor, userName } = await loadWorkspace(searchParams, "inventory");
   const query = await searchParams;
   if (Array.isArray(query.product) || Array.isArray(query.page)) notFound();
 
@@ -37,7 +37,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
       <nav className="tool-nav" aria-label="Workspace">
         <Link href={dashboard}>← Panoramica</Link>
         {detail && <Link href={root}>Tutti i prodotti</Link>}
-        <Link href={`/dashboard/ai?org=${organizationId}`}>Assistente</Link>
+        {actor.organization.enabledModules.includes("assistant") && <Link href={`/dashboard/ai?org=${organizationId}`}>Assistente</Link>}
       </nav>
       <div className="page-heading inventory-heading">
         <p className="eyebrow">{actor.organization.name}</p>

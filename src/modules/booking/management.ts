@@ -28,7 +28,7 @@ export async function changeAppointment(actor: ActorContext, input: ReturnType<t
   try {
     await client.query("BEGIN");
     const member = await client.query<{ role: string }>(
-      "SELECT role FROM app.memberships WHERE organization_id = $1 AND user_id = $2 FOR SHARE",
+      "SELECT role FROM app.memberships WHERE organization_id = $1 AND user_id = $2 AND revoked_at IS NULL FOR SHARE",
       [actor.organizationId, actor.userId],
     );
     if (!member.rows[0] || !["owner", "admin"].includes(member.rows[0].role)) throw new ApiError(403, "forbidden", "Insufficient permissions");

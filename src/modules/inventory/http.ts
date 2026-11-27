@@ -11,7 +11,7 @@ export function inventoryWrite(
 ) {
   return handleApi(async () => {
     assertSameOrigin(request);
-    const actor = await resolveActor(request);
+    const actor = await resolveActor(request, "inventory");
     requireRole(actor, [...inventoryEditors]);
     await limitAppWrite(actor.userId);
     return action(actor, await readJsonObject(request, keys));

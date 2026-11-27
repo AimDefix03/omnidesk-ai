@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 export function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   return handleApi(async () => {
     assertSameOrigin(request);
-    const actor = await resolveActor(request);
+    const actor = await resolveActor(request, "booking");
     await limitBookingMutation(actor);
     const { id } = await params;
     const input = parseAppointmentChange(id, await readJsonObject(request, ["action", "expectedVersion", "startsAt"]));

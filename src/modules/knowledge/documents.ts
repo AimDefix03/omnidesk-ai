@@ -38,7 +38,7 @@ export async function listDocuments(actor: ActorContext): Promise<KnowledgeDocum
   const result = await getPool().query<KnowledgeRow>(
     `SELECT d.id, d.title, d.body, d.status, d.revision, d.updated_at
        FROM app.knowledge_documents d
-       JOIN app.memberships m ON m.organization_id = d.organization_id AND m.user_id = $2
+       JOIN app.memberships m ON m.organization_id = d.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL
       WHERE d.organization_id = $1 AND (m.role IN ('owner', 'admin') OR d.status = 'published')
       ORDER BY d.updated_at DESC, d.id DESC LIMIT 100`,
     [actor.organizationId, actor.userId],
@@ -52,7 +52,7 @@ export async function createDraft(actor: ActorContext, input: { title: string; b
     `INSERT INTO app.knowledge_documents (organization_id, title, body, created_by_user_id, updated_by_user_id)
      SELECT $1, $3, $4, m.user_id, m.user_id
        FROM app.memberships m
-      WHERE m.organization_id = $1 AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+      WHERE m.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
      RETURNING id, title, body, status, revision, updated_at`,
     [actor.organizationId, actor.userId, input.title, input.body],
   );
@@ -66,7 +66,7 @@ export async function assertDocumentWriteAccess(actor: ActorContext, id: string)
   const result = await getPool().query(
     `SELECT 1 FROM app.knowledge_documents d
        JOIN app.memberships m ON m.organization_id = d.organization_id
-      WHERE d.id = $3 AND d.organization_id = $1 AND m.user_id = $2
+      WHERE d.id = $3 AND d.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL
         AND m.role IN ('owner', 'admin')`,
     [actor.organizationId, actor.userId, id],
   );
@@ -83,7 +83,7 @@ export async function setDocumentStatus(actor: ActorContext, id: string, status:
             published_at = CASE WHEN $4 = 'published' THEN CURRENT_TIMESTAMP ELSE NULL END
        FROM app.memberships m
       WHERE d.id = $3 AND d.organization_id = $1
-        AND m.organization_id = $1 AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+        AND m.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
         AND d.status <> $4
      RETURNING d.id, d.title, d.body, d.status, d.revision, d.updated_at`,
     [actor.organizationId, actor.userId, id, status],
@@ -100,7 +100,7 @@ export async function lookupBusinessInfo(actor: ActorContext, question: string):
   const result = await getPool().query<Pick<KnowledgeRow, "id" | "title" | "body" | "revision">>(
     `SELECT d.id, d.title, d.body, d.revision
        FROM app.knowledge_documents d
-       JOIN app.memberships m ON m.organization_id = d.organization_id AND m.user_id = $2
+       JOIN app.memberships m ON m.organization_id = d.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL
       WHERE d.organization_id = $1 AND d.status = 'published'
       ORDER BY d.updated_at DESC, d.id DESC LIMIT 100`,
     [actor.organizationId, actor.userId],

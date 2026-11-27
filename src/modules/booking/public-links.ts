@@ -4,6 +4,7 @@ import type { ActorContext, Role } from "@/modules/identity/actor";
 import { requireRole, uuidPattern } from "@/modules/identity/actor";
 import { getPool } from "@/modules/identity/db";
 import { ApiError } from "@/modules/identity/http";
+import type { WorkspaceModule } from "@/modules/identity/workspace-modules";
 
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -14,7 +15,7 @@ export async function listPublicLinks(actor: ActorContext) {
   requireRole(actor, ["owner", "admin"]);
   const result = await getPool().query<LinkRow>(
     `SELECT l.id, l.created_at, l.expires_at, l.revoked_at FROM app.public_booking_links l
-      JOIN app.memberships m ON m.organization_id = l.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+      JOIN app.memberships m ON m.organization_id = l.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
      WHERE l.organization_id = $1 ORDER BY l.created_at DESC LIMIT 30`,
     [actor.organizationId, actor.userId],
   );
@@ -26,8 +27,10 @@ export async function createPublicLink(actor: ActorContext) {
   const token = randomBytes(32).toString("base64url");
   const result = await getPool().query<{ id: string; expires_at: Date }>(
     `INSERT INTO app.public_booking_links (organization_id, token_hash, created_by_user_id, expires_at)
-      SELECT $1, $3, $2, CURRENT_TIMESTAMP + INTERVAL '30 days'
-       WHERE EXISTS (SELECT 1 FROM app.memberships WHERE organization_id = $1 AND user_id = $2 AND role IN ('owner', 'admin'))
+      SELECT m.organization_id, $3, m.user_id, CURRENT_TIMESTAMP + INTERVAL '30 days'
+        FROM app.memberships m
+        WHERE m.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
+        FOR SHARE OF m
       RETURNING id, expires_at`,
     [actor.organizationId, actor.userId, hashToken(token)],
   );
@@ -41,7 +44,7 @@ export async function revokePublicLink(actor: ActorContext, id: string) {
   const result = await getPool().query(
     `UPDATE app.public_booking_links l SET revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP)
       WHERE l.organization_id = $1 AND l.id = $3
-        AND EXISTS (SELECT 1 FROM app.memberships WHERE organization_id = $1 AND user_id = $2 AND role IN ('owner', 'admin'))
+        AND EXISTS (SELECT 1 FROM app.memberships WHERE organization_id = $1 AND user_id = $2 AND revoked_at IS NULL AND role IN ('owner', 'admin'))
       RETURNING id`,
     [actor.organizationId, actor.userId, id],
   );
@@ -54,12 +57,16 @@ export async function resolvePublicLink(token: string, countAsBooking = false): 
     throw new ApiError(404, "booking_link_not_found", "Booking link not found");
   }
   const tokenHash = hashToken(token);
-  const result = await getPool().query<{ id: string; organization_id: string; created_by_user_id: string; name: string; time_zone: string; role: Role }>(
-    `SELECT l.id, l.organization_id, l.created_by_user_id, o.name, o.time_zone, m.role
+  const result = await getPool().query<{
+    id: string; organization_id: string; created_by_user_id: string; name: string; time_zone: string;
+    role: Role; enabled_modules: WorkspaceModule[];
+  }>(
+    `SELECT l.id, l.organization_id, l.created_by_user_id, o.name, o.time_zone, o.enabled_modules, m.role
        FROM app.public_booking_links l
        JOIN app.organizations o ON o.id = l.organization_id
-       JOIN app.memberships m ON m.organization_id = l.organization_id AND m.user_id = l.created_by_user_id AND m.role IN ('owner', 'admin')
-      WHERE l.token_hash = $1 AND l.revoked_at IS NULL AND l.expires_at > CURRENT_TIMESTAMP`,
+       JOIN app.memberships m ON m.organization_id = l.organization_id AND m.user_id = l.created_by_user_id AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
+      WHERE l.token_hash = $1 AND l.revoked_at IS NULL AND l.expires_at > CURRENT_TIMESTAMP
+        AND 'booking' = ANY(o.enabled_modules)`,
     [tokenHash],
   );
   const row = result.rows[0];
@@ -77,7 +84,7 @@ export async function resolvePublicLink(token: string, countAsBooking = false): 
   if (!limit.rows[0]) throw new ApiError(429, "booking_link_rate_limited", "Booking link request limit reached");
   return {
     actor: { userId: row.created_by_user_id, organizationId: row.organization_id, role: row.role,
-      organization: { id: row.organization_id, name: row.name, timeZone: row.time_zone } },
+      organization: { id: row.organization_id, name: row.name, timeZone: row.time_zone, enabledModules: row.enabled_modules } },
     tokenHash,
   };
 }

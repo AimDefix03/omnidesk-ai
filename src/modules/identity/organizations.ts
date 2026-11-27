@@ -49,7 +49,7 @@ export async function listOrganizations(userId: string) {
     `SELECT o.id, o.name, o.time_zone, m.role
        FROM app.organizations o
        JOIN app.memberships m ON m.organization_id = o.id
-      WHERE m.user_id = $1
+      WHERE m.user_id = $1 AND m.revoked_at IS NULL
       ORDER BY o.created_at, o.id`,
     [userId],
   );
@@ -64,12 +64,27 @@ export async function listMemberships(actor: ActorContext) {
        JOIN app.memberships viewer
          ON viewer.organization_id = member.organization_id
         AND viewer.user_id = $2
+        AND viewer.revoked_at IS NULL
         AND viewer.role IN ('owner', 'admin')
-      WHERE member.organization_id = $1
+      WHERE member.organization_id = $1 AND member.revoked_at IS NULL
       ORDER BY member.created_at, member.user_id`,
     [actor.organizationId, actor.userId],
   );
   return result.rows.map((row) => ({ userId: row.user_id, role: row.role }));
+}
+
+export async function listTeam(actor: ActorContext) {
+  requireRole(actor, ["owner", "admin"]);
+  const { rows } = await getPool().query<{ id: string; name: string; role: Role; active: boolean; version: number }>(
+    `SELECT u.id, u.name, member.role, member.revoked_at IS NULL AS active, member.access_version AS version
+      FROM app.memberships member
+      JOIN public."user" u ON u.id = member.user_id
+      JOIN app.memberships viewer ON viewer.organization_id = member.organization_id
+        AND viewer.user_id = $2 AND viewer.revoked_at IS NULL AND viewer.role IN ('owner', 'admin')
+      WHERE member.organization_id = $1 AND (member.revoked_at IS NULL OR viewer.role = 'owner')
+      ORDER BY active DESC, member.created_at, member.user_id`, [actor.organizationId, actor.userId],
+  );
+  return rows;
 }
 
 export function parseNewMembership(input: Record<string, unknown>): { userId: string; role: "admin" | "member" } {
@@ -85,7 +100,7 @@ export async function addMembership(actor: ActorContext, input: { userId: string
   try {
     await client.query("BEGIN");
     const owner = await client.query<{ role: Role }>(
-      "SELECT role FROM app.memberships WHERE organization_id = $1 AND user_id = $2 FOR UPDATE",
+      "SELECT role FROM app.memberships WHERE organization_id = $1 AND user_id = $2 AND revoked_at IS NULL FOR UPDATE",
       [actor.organizationId, actor.userId],
     );
     if (owner.rows[0]?.role !== "owner") {

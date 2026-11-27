@@ -60,7 +60,7 @@ export async function createHelpRequest(actor: ActorContext, requestId: string) 
   const inserted = await getPool().query<HelpRow>(
     `INSERT INTO app.ai_help_requests (organization_id, requester_user_id, ai_request_id)
      SELECT a.organization_id, a.user_id, a.id FROM app.ai_request_audit a
-       JOIN app.memberships m ON m.organization_id = a.organization_id AND m.user_id = a.user_id
+       JOIN app.memberships m ON m.organization_id = a.organization_id AND m.user_id = a.user_id AND m.revoked_at IS NULL
       WHERE a.id = $3 AND a.organization_id = $1 AND a.user_id = $2 AND a.status = 'succeeded' AND a.help_available
      ON CONFLICT (organization_id, requester_user_id, ai_request_id) DO NOTHING
      RETURNING id, requester_user_id, ai_request_id, status, created_at`,
@@ -71,7 +71,7 @@ export async function createHelpRequest(actor: ActorContext, requestId: string) 
     `SELECT h.id, h.requester_user_id, h.ai_request_id, h.status, h.created_at
        FROM app.ai_help_requests h
        JOIN app.ai_request_audit a ON a.id = h.ai_request_id AND a.organization_id = h.organization_id AND a.user_id = h.requester_user_id AND a.status = 'succeeded' AND a.help_available
-       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = h.requester_user_id
+       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = h.requester_user_id AND m.revoked_at IS NULL
       WHERE h.organization_id = $1 AND h.requester_user_id = $2 AND h.ai_request_id = $3`,
     [actor.organizationId, actor.userId, requestId],
   );
@@ -87,7 +87,7 @@ export async function listHelpRequests(actor: ActorContext, before?: string) {
             to_char(h.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
             a.help_reason, u.name AS requester_name, u.email AS requester_email
        FROM app.ai_help_requests h
-       JOIN app.memberships manager ON manager.organization_id = h.organization_id AND manager.user_id = $2 AND manager.role IN ('owner', 'admin')
+       JOIN app.memberships manager ON manager.organization_id = h.organization_id AND manager.user_id = $2 AND manager.revoked_at IS NULL AND manager.role IN ('owner', 'admin')
        JOIN app.ai_request_audit a ON a.id = h.ai_request_id AND a.organization_id = h.organization_id AND a.user_id = h.requester_user_id
        JOIN public."user" u ON u.id = h.requester_user_id
       WHERE h.organization_id = $1 AND h.status = 'open'
@@ -102,7 +102,7 @@ export async function countOpenHelpRequests(actor: ActorContext): Promise<number
   requireRole(actor, ["owner", "admin"]);
   const result = await getPool().query<{ count: number }>(
     `SELECT count(*)::int AS count FROM app.ai_help_requests h
-       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
       WHERE h.organization_id = $1 AND h.status = 'open'`,
     [actor.organizationId, actor.userId],
   );
@@ -116,7 +116,7 @@ export async function listOwnHelpRequests(actor: ActorContext, before?: string) 
             to_char(h.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
             a.help_reason
        FROM app.ai_help_requests h
-       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = h.requester_user_id
+       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = h.requester_user_id AND m.revoked_at IS NULL
        JOIN app.ai_request_audit a ON a.id = h.ai_request_id AND a.organization_id = h.organization_id AND a.user_id = h.requester_user_id
       WHERE h.organization_id = $1 AND h.requester_user_id = $2
         AND ($3::timestamptz IS NULL OR (h.created_at, h.id) < ($3::timestamptz, $4::uuid))
@@ -131,7 +131,7 @@ export async function assertHelpResolveAccess(actor: ActorContext, id: string) {
   if (!uuidPattern.test(id)) throw new ApiError(400, "invalid_help_request", "Invalid help request selector");
   const result = await getPool().query(
     `SELECT 1 FROM app.ai_help_requests h
-       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
       WHERE h.organization_id = $1 AND h.id = $3`,
     [actor.organizationId, actor.userId, id],
   );
@@ -145,7 +145,7 @@ export async function resolveHelpRequest(actor: ActorContext, id: string) {
         SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP, resolved_by_user_id = $2
        FROM app.memberships m
       WHERE h.organization_id = $1 AND h.id = $3 AND h.status = 'open'
-        AND m.organization_id = h.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+        AND m.organization_id = h.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
      RETURNING h.id, h.requester_user_id, h.ai_request_id, h.status, h.created_at`,
     [actor.organizationId, actor.userId, id],
   );
@@ -153,7 +153,7 @@ export async function resolveHelpRequest(actor: ActorContext, id: string) {
   const existing = await getPool().query<HelpRow>(
     `SELECT h.id, h.requester_user_id, h.ai_request_id, h.status, h.created_at
        FROM app.ai_help_requests h
-       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+       JOIN app.memberships m ON m.organization_id = h.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
       WHERE h.organization_id = $1 AND h.id = $3`,
     [actor.organizationId, actor.userId, id],
   );

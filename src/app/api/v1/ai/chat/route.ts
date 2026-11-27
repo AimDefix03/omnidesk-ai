@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 export function POST(request: Request) {
   return handleApi(async () => {
     assertSameOrigin(request);
-    const actor = await resolveActor(request);
+    const actor = await resolveActor(request, "assistant");
     await limitAppWrite(actor.userId);
     const question = parseQuestion(await readJsonObject(request, ["question"]));
     return { body: await answerQuestion(actor, question) };

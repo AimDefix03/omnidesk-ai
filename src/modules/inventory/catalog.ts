@@ -47,7 +47,7 @@ export async function listInventoryProducts(actor: ActorContext, page: number) {
   const { rows } = await getPool().query<InventoryProduct>(
     `SELECT p.id, p.name FROM app.inventory_products p
       WHERE p.organization_id = $1
-        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = p.organization_id AND m.user_id = $2)
+        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = p.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL)
       ORDER BY p.name, p.id LIMIT $3 OFFSET $4`,
     [actor.organizationId, actor.userId, inventoryPageSize + 1, (page - 1) * inventoryPageSize],
   );
@@ -71,7 +71,7 @@ export async function listInventoryVariants(actor: ActorContext, productId: stri
         ORDER BY v.sku, v.id LIMIT $4 OFFSET $5
       ) v ON true
       WHERE p.organization_id = $1 AND p.id = $3
-        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = p.organization_id AND m.user_id = $2)
+        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = p.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL)
       ORDER BY v.sku, v.id`,
     [actor.organizationId, actor.userId, productId, inventoryPageSize + 1, (page - 1) * inventoryPageSize],
   );
@@ -87,7 +87,7 @@ export async function createInventoryProduct(actor: ActorContext, { name }: Retu
   const { rows } = await getPool().query<InventoryProduct>(
     `INSERT INTO app.inventory_products (organization_id, name)
       SELECT m.organization_id, $3 FROM app.memberships m
-      WHERE m.organization_id = $1 AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+      WHERE m.organization_id = $1 AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
       RETURNING id, name`,
     [actor.organizationId, actor.userId, name],
   );
@@ -102,7 +102,7 @@ export async function renameInventoryProduct(actor: ActorContext, id: string, { 
     `UPDATE app.inventory_products p SET name = $4
       WHERE p.organization_id = $1 AND p.id = $3
         AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = p.organization_id
-          AND m.user_id = $2 AND m.role IN ('owner', 'admin'))
+          AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin'))
       RETURNING p.id, p.name`,
     [actor.organizationId, actor.userId, id, name],
   );
@@ -117,7 +117,7 @@ export async function createInventoryVariant(actor: ActorContext, productId: str
     const { rows } = await getPool().query<InventoryVariant>(
       `INSERT INTO app.inventory_variants (organization_id, product_id, name, sku)
         SELECT p.organization_id, p.id, $4, $5 FROM app.inventory_products p
-        JOIN app.memberships m ON m.organization_id = p.organization_id AND m.user_id = $2 AND m.role IN ('owner', 'admin')
+        JOIN app.memberships m ON m.organization_id = p.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin')
         WHERE p.organization_id = $1 AND p.id = $3
         RETURNING id, name, sku, quantity`,
       [actor.organizationId, actor.userId, productId, name, sku],
@@ -138,7 +138,7 @@ export async function editInventoryVariant(actor: ActorContext, id: string, { na
       `UPDATE app.inventory_variants v SET name = $4, sku = $5
         WHERE v.organization_id = $1 AND v.id = $3
           AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = v.organization_id
-            AND m.user_id = $2 AND m.role IN ('owner', 'admin'))
+            AND m.user_id = $2 AND m.revoked_at IS NULL AND m.role IN ('owner', 'admin'))
         RETURNING v.id, v.name, v.sku, v.quantity`,
       [actor.organizationId, actor.userId, id, name, sku],
     );
@@ -163,7 +163,7 @@ export async function findInventoryBySku(actor: ActorContext, sku: string) {
       FROM app.inventory_variants v
       JOIN app.inventory_products p ON p.organization_id = v.organization_id AND p.id = v.product_id
       WHERE v.organization_id = $1 AND v.sku = $3
-        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = v.organization_id AND m.user_id = $2)`,
+        AND EXISTS (SELECT 1 FROM app.memberships m WHERE m.organization_id = v.organization_id AND m.user_id = $2 AND m.revoked_at IS NULL)`,
     [actor.organizationId, actor.userId, sku],
   );
   return stock ? { sku: stock.sku, productName: stock.product_name, variantName: stock.variant_name, quantity: stock.quantity } : null;

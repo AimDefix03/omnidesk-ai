@@ -5,5 +5,5 @@ import { listCatalog } from "@/modules/booking/catalog";
 export const runtime = "nodejs";
 
 export function GET(request: Request) {
-  return handleApi(async () => ({ body: await listCatalog(await resolveActor(request)) }));
+  return handleApi(async () => ({ body: await listCatalog(await resolveActor(request, "booking")) }));
 }
