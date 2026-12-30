@@ -240,7 +240,7 @@ try {
   assert.deepEqual(browserMembership.rows, [{ role: "member", added_by_user_id: alice.id }]);
 
   const publicPort = await freePort();
-  const publicOrigin = "https://taskkpilot.example.invalid";
+  const publicOrigin = "https://omnidesk.example.invalid";
   const localPublicApp = `http://127.0.0.1:${publicPort}`;
   // Redirect only the Resend request inside this test process to the local fixture.
   const preload = `data:text/javascript,${encodeURIComponent(`

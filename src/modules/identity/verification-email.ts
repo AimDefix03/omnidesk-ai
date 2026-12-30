@@ -28,7 +28,7 @@ function resendVerification(baseURL: string) {
           from,
           to: [user.email],
           subject: "Verifica il tuo indirizzo email",
-          text: `Apri questo link per verificare la tua email e continuare con TaskkPilot:\n\n${link.href}\n\nSe non hai richiesto un account, puoi ignorare questo messaggio.`,
+          text: `Apri questo link per verificare la tua email e continuare con OmniDesk AI:\n\n${link.href}\n\nSe non hai richiesto un account, puoi ignorare questo messaggio.`,
         }),
         redirect: "error",
         signal: AbortSignal.timeout(5000),
